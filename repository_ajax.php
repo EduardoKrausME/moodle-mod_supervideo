@@ -36,7 +36,7 @@ $context = context_user::instance($USER->id);
 $PAGE->set_context($context);
 require_login();
 
-if (empty($_POST) && !empty($action)) {
+if (data_submitted() === false && !empty($action)) {
     $err = (object)["error" => get_string("errorpostmaxsize", "repository")];
     die(json_encode($err));
 }

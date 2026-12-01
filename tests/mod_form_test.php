@@ -68,8 +68,8 @@ final class mod_form_test extends advanced_testcase {
      * @return mod_supervideo_mod_form
      */
     private function submit_form(stdClass $course, array $values, ?stdClass $cm = null): mod_supervideo_mod_form {
-        $_POST = [];
-        $_GET = [];
+        // Clear previously submitted fields before preparing the next module form.
+        mod_supervideo_mod_form::mock_submit([]);
         if ($cm) {
             [$cm, , , $data, $section] = get_moduleinfo_data($cm, $course);
             $data->update = $cm->id;
