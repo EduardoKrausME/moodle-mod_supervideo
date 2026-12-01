@@ -25,6 +25,18 @@ This changelog records verified changes between consecutive published GitHub rel
 
 - Escaped iframe URL attributes and distraction-free navigation output, retained raw query strings until rendering, validated URL syntax and extracted Panda Video iframe URLs from provider markup without double-escaping query parameters (#93, #96, #104).
 
+## 3.4.2 - 2026-11-25
+
+- Added WebVTT caption configuration, local draft-file validation, HTTPS tracks, transcript settings and caption backup/restore support. Integrated searchable, synchronized transcripts and caption playback on the web and in the Moodle App, with authenticated local-track access and conditional transcript export (#53).
+- Improved HLS playback isolation and recovery on web and mobile; restricted percentage progress to confirmed on-demand streams with finite duration (#53).
+- Fixed mobile template rendering and responsive media players, and added translated YouTube playback recovery, retry and browser fallback without awarding viewing credit (#92, #107).
+- Improved marker jump navigation and validation, including duplicate times and missing skip destinations, and shared marker navigation with the Moodle App (#89).
+- Corrected player URL attribute escaping while preserving raw query strings (#93, #96, #104).
+- Declared OttFlix and external-caption data transfers in the Privacy API and clarified privacy notices (#103).
+- Added regression coverage for Vimeo activity forms, conditional uploads, caption storage and access, restoration, transcript navigation and mobile playback.
+
+**Comparison:** [3.4.0...3.4.2](https://github.com/EduardoKrausME/moodle-mod_supervideo/compare/3.4.0...3.4.2)
+
 ## 3.4.0 - 2026-11-21
 
 - Added an orphaned viewing-record detector and a CLI utility that reports invalid Super Video viewing records without deleting them by default, with an explicit batched deletion option.
