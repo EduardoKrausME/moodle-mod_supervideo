@@ -42,7 +42,7 @@ jobs:
 
     steps:
     - name: Check out repository code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7.0.1
       with:
         path: plugin
 
@@ -99,7 +99,15 @@ jobs:
 
     - name: PHPUnit tests
       if: ${{ !cancelled() }}
-      run: moodle-plugin-ci phpunit --fail-on-warning
+      run: |
+        if [ "${{ matrix.config.moodle }}" = "MOODLE_405_STABLE" ]; then
+          moodle-plugin-ci phpunit --fail-on-warning
+        else
+          cd moodle
+          vendor/bin/phpunit --configuration public/mod/supervideo/phpunit.xml \
+            --display-all-issues --fail-on-warning --fail-on-phpunit-deprecation \
+            --fail-on-deprecation --fail-on-notice
+        fi
 
     - name: Behat features
       id: behat

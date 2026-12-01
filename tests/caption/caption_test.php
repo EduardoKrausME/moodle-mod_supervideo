@@ -32,7 +32,24 @@ use mod_supervideo\service\caption;
 
 /**
  * Regression coverage for activity-owned captions.
+ *
+ * @covers \mod_supervideo\caption\validator
+ * @covers \mod_supervideo\caption\manager
+ * @covers \mod_supervideo\caption\repository
+ * @covers \mod_supervideo\service\caption
+ * @covers \mod_supervideo\caption\manager::inspect
+ * @covers \backup_supervideo_activity_structure_step
+ * @covers \restore_supervideo_activity_structure_step
+ * @covers \mod_supervideo\service\caption::get
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\caption\validator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\caption\manager::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\caption\repository::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\service\caption::class)]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\caption\manager::class, "inspect")]
+#[\PHPUnit\Framework\Attributes\CoversClass(\backup_supervideo_activity_structure_step::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\restore_supervideo_activity_structure_step::class)]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\service\caption::class, "get")]
 final class caption_test extends advanced_testcase {
     /** @var string Test VTT with overlapping cues and safe WebVTT markup. */
     private const VTT = "WEBVTT\n\none\n00:00:01.000 --> 00:00:04.000 align:start\n<b>Olá</b>\nsecond line\n\n" .
@@ -40,8 +57,6 @@ final class caption_test extends advanced_testcase {
 
     /**
      * Validate real WebVTT timestamps and header, including BOM and CRLF.
-     *
-     * @covers \mod_supervideo\caption\validator
      */
     public function test_webvtt(): void {
         validator::webvtt("\xef\xbb\xbf" . str_replace("\n", "\r\n", self::VTT));
@@ -109,10 +124,6 @@ final class caption_test extends advanced_testcase {
 
     /**
      * Verify local/remote storage, access ownership, flags and explicit deletion.
-     *
-     * @covers \mod_supervideo\caption\manager
-     * @covers \mod_supervideo\caption\repository
-     * @covers \mod_supervideo\service\caption
      */
     public function test_crud_and_access(): void {
         global $DB;
@@ -146,8 +157,6 @@ final class caption_test extends advanced_testcase {
 
     /**
      * Reject multiple defaults, foreign caption ids and truncated edit rows.
-     *
-     * @covers \mod_supervideo\caption\manager::inspect
      */
     public function test_invalid_edits(): void {
         [$course, $activity, $cm] = $this->fixture();
@@ -166,17 +175,18 @@ final class caption_test extends advanced_testcase {
 
     /**
      * Restore files under new caption ids when duplicating the activity.
-     *
-     * @covers \backup_supervideo_activity_structure_step
-     * @covers \restore_supervideo_activity_structure_step
-     * @covers \mod_supervideo\caption\repository
      */
     public function test_duplicate_captions(): void {
         global $CFG, $DB;
         require_once($CFG->dirroot . "/course/lib.php");
         [$course, $activity, $cm] = $this->fixture();
         $old = array_values(repository::all($activity->id));
-        $newcm = duplicate_module($course, $cm);
+        $actions = \core_courseformat\formatactions::cm($course->id);
+        if (method_exists($actions, "duplicate")) {
+            $newcm = $actions->duplicate(cmid: $cm->id);
+        } else {
+            $newcm = duplicate_module($course, $cm);
+        }
         $this->assertNotNull($newcm);
         $new = array_values(repository::all($newcm->instance));
         $this->assertCount(2, $new);
@@ -189,8 +199,6 @@ final class caption_test extends advanced_testcase {
 
     /**
      * An unenrolled user cannot read a local caption through the mobile service.
-     *
-     * @covers \mod_supervideo\service\caption::get
      */
     public function test_access_requires_course_permission(): void {
         [$course, $activity, $cm] = $this->fixture();

@@ -40,8 +40,10 @@ require_once($CFG->dirroot . "/mod/supervideo/mod_form.php");
  * Exercises the actual Moodle form, including core draft file validation.
  *
  * @package mod_supervideo
+ *
  * @covers \mod_supervideo_mod_form
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo_mod_form::class)]
 final class mod_form_test extends advanced_testcase {
     /**
      * Prepare a course and page for the real activity settings form.

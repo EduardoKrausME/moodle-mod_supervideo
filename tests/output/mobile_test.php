@@ -30,8 +30,10 @@ use advanced_testcase;
  * Tests the template returned by the native Moodle App handler.
  *
  * @package mod_supervideo
+ *
  * @covers \mod_supervideo\output\mobile
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\output\mobile::class)]
 final class mobile_test extends advanced_testcase {
     /**
      * Create an activity and obtain its rendered mobile template.

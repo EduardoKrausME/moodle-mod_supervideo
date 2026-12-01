@@ -29,12 +29,25 @@ use mod_supervideo\util\source_url_parser;
 
 /**
  * Tests for the central video source URL parser.
+ *
+ * @covers \mod_supervideo\util\source_url_parser::youtube_id
+ * @covers \mod_supervideo\util\source_url_parser::drive_id
+ * @covers \mod_supervideo\util\source_url_parser::vimeo
+ * @covers \mod_supervideo\util\source_url_parser::is_valid
+ * @covers \mod_supervideo\util\source_url_parser::is_http_url
+ * @covers \mod_supervideo\util\source_url_parser::is_hls
+ * @covers \mod_supervideo\util\source_url_parser::iframe_url
  */
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "youtube_id")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "drive_id")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "vimeo")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_valid")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_http_url")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_hls")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "iframe_url")]
 final class source_url_parser_test extends advanced_testcase {
     /**
      * YouTube URLs are normalized and foreign hosts are rejected.
-     *
-     * @covers \mod_supervideo\util\source_url_parser::youtube_id
      */
     public function test_youtube_formats(): void {
         $this->assertSame("dQw4w9WgXcQ", source_url_parser::youtube_id("https://youtu.be/dQw4w9WgXcQ"));
@@ -45,8 +58,6 @@ final class source_url_parser_test extends advanced_testcase {
 
     /**
      * Google Drive URLs are normalized.
-     *
-     * @covers \mod_supervideo\util\source_url_parser::drive_id
      */
     public function test_drive_formats(): void {
         $this->assertSame("abc_123-X", source_url_parser::drive_id("https://drive.google.com/file/d/abc_123-X/view"));
@@ -56,8 +67,6 @@ final class source_url_parser_test extends advanced_testcase {
 
     /**
      * Vimeo unlisted hashes are retained.
-     *
-     * @covers \mod_supervideo\util\source_url_parser::vimeo
      */
     public function test_vimeo_unlisted_hash(): void {
         $this->assertSame(
@@ -69,9 +78,6 @@ final class source_url_parser_test extends advanced_testcase {
 
     /**
      * Public, embedded and unlisted Vimeo URLs are accepted by the source validator.
-     *
-     * @covers \mod_supervideo\util\source_url_parser::vimeo
-     * @covers \mod_supervideo\util\source_url_parser::is_valid
      */
     public function test_vimeo_source_validation(): void {
         $urls = [
@@ -92,9 +98,6 @@ final class source_url_parser_test extends advanced_testcase {
 
     /**
      * HTTP source validation rejects unsupported schemes and detects HLS.
-     *
-     * @covers \mod_supervideo\util\source_url_parser::is_http_url
-     * @covers \mod_supervideo\util\source_url_parser::is_hls
      */
     public function test_http_source_validation(): void {
         $this->assertTrue(source_url_parser::is_valid("embed", "https://example.com/player"));
@@ -106,8 +109,6 @@ final class source_url_parser_test extends advanced_testcase {
 
     /**
      * Preserve valid URL query octets and reject ambiguous markup delimiters.
-     *
-     * @covers \mod_supervideo\util\source_url_parser::is_http_url
      */
     public function test_http_url_boundaries(): void {
         foreach ([
@@ -132,8 +133,6 @@ final class source_url_parser_test extends advanced_testcase {
 
     /**
      * Provider HTML is decoded exactly once and only iframe sources are accepted.
-     *
-     * @covers \mod_supervideo\util\source_url_parser::iframe_url
      */
     public function test_iframe_url(): void {
         $url = "https://example.com/player?signature=a%2Fb%3D&name=O'Reilly&literal=&amp;&title=vídeo";

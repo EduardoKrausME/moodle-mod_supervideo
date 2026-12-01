@@ -27,7 +27,18 @@ use mod_supervideo\privacy\provider;
  * @package   mod_supervideo
  * @copyright 2026 Eduardo Kraus {@link https://eduardokraus.com}
  * @license   http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ *
+ * @covers ::supervideo_reset_userdata
+ * @covers ::supervideo_delete_instance
+ * @covers \mod_supervideo\local\orphaned_views::count
+ * @covers \mod_supervideo\local\orphaned_views::get_batch
+ * @covers \mod_supervideo\privacy\provider::delete_data_for_all_users_in_context
  */
+#[\PHPUnit\Framework\Attributes\CoversFunction("supervideo_reset_userdata")]
+#[\PHPUnit\Framework\Attributes\CoversFunction("supervideo_delete_instance")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\local\orphaned_views::class, "count")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\local\orphaned_views::class, "get_batch")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\privacy\provider::class, "delete_data_for_all_users_in_context")]
 final class view_lifecycle_test extends advanced_testcase {
     /**
      * Create a Super Video module with no gradebook side effects.
@@ -71,8 +82,6 @@ final class view_lifecycle_test extends advanced_testcase {
 
     /**
      * Resetting one course deletes only its views when selected.
-     *
-     * @covers ::supervideo_reset_userdata
      */
     public function test_course_reset_respects_option_and_course_boundary(): void {
         global $DB;
@@ -107,8 +116,6 @@ final class view_lifecycle_test extends advanced_testcase {
 
     /**
      * Removing an instance removes its views without touching other modules.
-     *
-     * @covers ::supervideo_delete_instance
      */
     public function test_delete_instance_removes_views(): void {
         global $DB;
@@ -130,9 +137,6 @@ final class view_lifecycle_test extends advanced_testcase {
 
     /**
      * Orphan detection catches missing course modules or module instances.
-     *
-     * @covers \mod_supervideo\local\orphaned_views::count
-     * @covers \mod_supervideo\local\orphaned_views::get_batch
      */
     public function test_orphan_detection_and_batch_paging(): void {
         global $DB;
@@ -156,8 +160,6 @@ final class view_lifecycle_test extends advanced_testcase {
 
     /**
      * Privacy deletion uses the approved context even if its module is missing.
-     *
-     * @covers \mod_supervideo\privacy\provider::delete_data_for_all_users_in_context
      */
     public function test_privacy_deletion_does_not_require_module_record(): void {
         global $DB;

@@ -30,7 +30,18 @@ use DOMElement;
 
 /**
  * Test the actual Moodle Mustache output, not an approximation of its escape function.
+ *
+ * @covers \mod_supervideo\player\embed_provider::render
+ * @covers \mod_supervideo\player\pandavideo_provider::render
+ * @covers \mod_supervideo\player\drive_provider::render
+ * @covers \mod_supervideo\player\vimeo_provider::render
+ * @covers \mod_supervideo\player\html5_provider::render
  */
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\embed_provider::class, "render")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\pandavideo_provider::class, "render")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\drive_provider::class, "render")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\vimeo_provider::class, "render")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\html5_provider::class, "render")]
 final class url_output_test extends advanced_testcase {
     /**
      * Read the rendered iframe element as the browser parses it.
@@ -50,9 +61,6 @@ final class url_output_test extends advanced_testcase {
 
     /**
      * A URL is escaped at the HTML boundary, even if a caller bypasses validation.
-     *
-     * @covers \mod_supervideo\player\embed_provider::render
-     * @covers \mod_supervideo\player\pandavideo_provider::render
      */
     public function test_iframe_attributes(): void {
         global $OUTPUT;
@@ -75,9 +83,6 @@ final class url_output_test extends advanced_testcase {
 
     /**
      * Drive and Vimeo build raw query strings and let Mustache escape them once.
-     *
-     * @covers \mod_supervideo\player\drive_provider::render
-     * @covers \mod_supervideo\player\vimeo_provider::render
      */
     public function test_provider_queries(): void {
         global $PAGE;
@@ -109,8 +114,6 @@ final class url_output_test extends advanced_testcase {
 
     /**
      * Direct media URLs remain raw when read back from their HTML data attribute.
-     *
-     * @covers \mod_supervideo\player\html5_provider::render
      */
     public function test_media_data_attribute(): void {
         global $OUTPUT;

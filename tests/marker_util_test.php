@@ -30,13 +30,16 @@ use mod_supervideo\util\marker_util;
 
 /**
  * Tests for marker parsing.
+ *
+ * @covers \mod_supervideo\util\marker_util::parse
+ * @covers \mod_supervideo\util\marker_util::configuration
  */
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\marker_util::class, "parse")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\marker_util::class, "configuration")]
 final class marker_util_test extends advanced_testcase {
 
     /**
      * Marker times are normalised and sorted.
-     *
-     * @covers \mod_supervideo\util\marker_util::parse
      */
     public function test_parse_normalises_markers(): void {
         $value = "02:10 | Next activity\n30 | Question | skip\n01:30 | Answer";
@@ -50,8 +53,6 @@ final class marker_util_test extends advanced_testcase {
 
     /**
      * Shared marker configuration respects effective controls.
-     *
-     * @covers \mod_supervideo\util\marker_util::configuration
      */
     public function test_configuration(): void {
         $activity = (object)["markers" => "30 | Question | skip\n90 | Answer", "showcontrols" => 1];
@@ -72,8 +73,6 @@ final class marker_util_test extends advanced_testcase {
 
     /**
      * Invalid marker lines fail strict parsing.
-     *
-     * @covers \mod_supervideo\util\marker_util::parse
      */
     public function test_parse_rejects_invalid_marker(): void {
         $this->expectException(InvalidArgumentException::class);
@@ -82,8 +81,6 @@ final class marker_util_test extends advanced_testcase {
 
     /**
      * Duplicate marker times fail strict parsing.
-     *
-     * @covers \mod_supervideo\util\marker_util::parse
      */
     public function test_parse_rejects_duplicate_time(): void {
         $this->expectException(InvalidArgumentException::class);

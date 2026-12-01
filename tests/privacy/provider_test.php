@@ -33,8 +33,10 @@ use core_privacy\local\metadata\types\external_location;
  * Tests for local and external privacy metadata.
  *
  * @package mod_supervideo
+ *
  * @covers \mod_supervideo\privacy\provider::get_metadata
  */
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\privacy\provider::class, "get_metadata")]
 final class provider_test extends advanced_testcase {
     /**
      * Metadata includes the local viewing table and all external data fields.
