@@ -160,7 +160,7 @@ $string['ottflix_token_desc'] = 'Saisissez le jeton d’accès OttFlix pour l’
 $string['ottflix_url'] = 'URL OttFlix';
 $string['ottflix_url_desc'] = 'Saisissez l’URL OttFlix pour l’intégration.';
 $string['overview_requiredviewing'] = 'Visualisation obligatoire';
-$string['pandavideo_title'] = 'Panda Videos';
+$string['pandavideo_title'] = 'Intégration avec Panda Videos';
 $string['pandavideo_title_desc'] = 'Intégration avec le service de streaming Panda Videos pour afficher le contenu hébergé sur la plateforme. En savoir plus sur <a href="https://pandavideo.com.br/?ref=mjy1ndz" target="_blank" rel="noopener noreferrer">pandavideo.com.br</a>.';
 $string['playersize'] = 'Taille de la vidéo';
 $string['pluginadministration'] = 'Super Vidéos';

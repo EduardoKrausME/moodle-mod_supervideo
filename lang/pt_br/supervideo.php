@@ -215,8 +215,8 @@ $string['ottflix_token_desc'] = 'Informe o token de acesso do OttFlix para auten
 $string['ottflix_url'] = 'URL do OttFlix';
 $string['ottflix_url_desc'] = 'Informe a URL do OttFlix para integração.';
 $string['overview_requiredviewing'] = 'Visualização obrigatória';
-$string['pandavideo_title'] = 'Vídeos do Panda';
-$string['pandavideo_title_desc'] = 'Integração com o serviço de streaming Panda Videos para exibir conteúdo hospedado na plataforma. Saiba mais em <a href="https://pandavideo.com.br/?ref=mjy1ndz" target="_blank" rel="noopener noreferrer">pandavideo.com.br</a>.';
+$string['pandavideo_title'] = 'Integração com Panda Videos';
+$string['pandavideo_title_desc'] = 'Use o Super Vídeo para incorporar vídeos hospedados no Panda Videos e acompanhar o progresso dos alunos no Moodle. Informe o link do vídeo ao criar uma atividade ou instale o <a href="https://moodle.org/plugins/repository_pandavideo" target="_blank" rel="noopener noreferrer">repositório Panda Video</a> para selecionar vídeos diretamente da sua biblioteca. Conheça o Panda Videos em <a href="https://pandavideo.com.br/?ref=mjy1ndz" target="_blank" rel="noopener noreferrer">pandavideo.com.br</a>.';
 $string['playersize'] = 'Tamanho do Player';
 $string['pluginadministration'] = 'Super Vídeo';
 $string['pluginname'] = 'Super Vídeo';

@@ -165,7 +165,7 @@ $string['ottflix_token_desc'] = 'Введите токен доступа OttFli
 $string['ottflix_url'] = 'URL OttFlix';
 $string['ottflix_url_desc'] = 'Введите URL OttFlix для интеграции.';
 $string['overview_requiredviewing'] = 'Обязателен к просмотру';
-$string['pandavideo_title'] = 'Panda Videos';
+$string['pandavideo_title'] = 'Интеграция с Panda Videos';
 $string['pandavideo_title_desc'] = 'Интеграция со стриминговым сервисом Panda Videos для отображения контента, размещённого на платформе. Подробнее см. на <a href="https://pandavideo.com.br/?ref=mjy1ndz" target="_blank" rel="noopener noreferrer">pandavideo.com.br</a>.';
 $string['playersize'] = 'Размер видео';
 $string['pluginadministration'] = 'Супервидео';

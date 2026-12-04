@@ -160,7 +160,7 @@ $string['ottflix_token_desc'] = 'Zadajte OttFlix prístupový token na autentifi
 $string['ottflix_url'] = 'OttFlix URL';
 $string['ottflix_url_desc'] = 'Zadajte OttFlix URL pre integráciu.';
 $string['overview_requiredviewing'] = 'Povinné zhliadnutie';
-$string['pandavideo_title'] = 'Panda videá';
+$string['pandavideo_title'] = 'Integrácia s Panda Videos';
 $string['pandavideo_title_desc'] = 'Integrácia so streamingovou službou Panda Videos na zobrazenie obsahu hostovaného na platforme. Viac informácií na <a href="https://pandavideo.com.br/?ref=mjy1ndz" target="_blank" rel="noopener noreferrer">pandavideo.com.br</a>.';
 $string['playersize'] = 'Veľkosť videa';
 $string['pluginadministration'] = 'Správa Super Video';

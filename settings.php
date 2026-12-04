@@ -102,6 +102,12 @@ if ($ADMIN->fulltree) {
         0, PARAM_INT);
     $settings->add($setting);
 
+    // Panda Videos.
+    $setting = new admin_setting_heading("supervideo/pandavideo",
+        get_string("pandavideo_title", "mod_supervideo"),
+        get_string("pandavideo_title_desc", "mod_supervideo"));
+    $settings->add($setting);
+
     // OttFlix.
     $title = get_string("ottflix_title", "mod_supervideo");
     $setting = new admin_setting_heading("supervideo/ottflix", $title,

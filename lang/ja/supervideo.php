@@ -160,7 +160,7 @@ $string['ottflix_token_desc'] = 'リクエスト認証のためのOttFlixアク�
 $string['ottflix_url'] = 'OttFlixのURL';
 $string['ottflix_url_desc'] = '統合のためのOttFlixのURLを入力してください。';
 $string['overview_requiredviewing'] = '必須視聴';
-$string['pandavideo_title'] = 'Panda Video一覧';
+$string['pandavideo_title'] = 'Panda Videos との統合';
 $string['pandavideo_title_desc'] = 'プラットフォームにホストされたコンテンツを表示するために、Panda Videoのストリーミングサービスと統合します。詳細は <a href="https://pandavideo.com.br/?ref=mjy1ndz" target="_blank" rel="noopener noreferrer">pandavideo.com.br</a> をご覧ください。';
 $string['playersize'] = 'ビデオサイズ';
 $string['pluginadministration'] = 'スーパービデオズ';

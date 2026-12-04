@@ -160,7 +160,7 @@ $string['ottflix_token_desc'] = 'أدخل رمز الوصول إلى OttFlix ل�
 $string['ottflix_url'] = 'رابط OttFlix';
 $string['ottflix_url_desc'] = 'أدخل رابط OttFlix للتكامل.';
 $string['overview_requiredviewing'] = 'المشاهدة المطلوبة';
-$string['pandavideo_title'] = 'Panda Videos';
+$string['pandavideo_title'] = 'التكامل مع Panda Videos';
 $string['pandavideo_title_desc'] = 'تكامل مع خدمة البث Panda Videos لعرض المحتوى المستضاف على المنصة. اعرف المزيد على <a href="https://pandavideo.com.br/?ref=mjy1ndz" target="_blank" rel="noopener noreferrer">pandavideo.com.br</a>.';
 $string['playersize'] = 'حجم الفيديو';
 $string['pluginadministration'] = 'فيديوهات سوبر';
