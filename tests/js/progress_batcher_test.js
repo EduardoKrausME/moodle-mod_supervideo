@@ -27,7 +27,7 @@ const vm = require("node:vm");
 const {webcrypto} = require("node:crypto");
 const source = fs.readFileSync(path.join(__dirname, "../../amd/src/progress_batcher.js"), "utf8");
 
-function setup(interval = 10, rejectFirst = false) {
+function setup(interval = 10, rejectFirst = false, issuedKey = "a".repeat(88)) {
     let now = 0;
     let id = 0;
     const timers = new Map();
@@ -43,7 +43,7 @@ function setup(interval = 10, rejectFirst = false) {
     };
     vm.runInNewContext(source, context);
     const tracker = api.create({
-        key: "a".repeat(64), viewid: 8, interval,
+        key: issuedKey, viewid: 8, interval,
         send: async payload => {
             writes.push(payload);
             if (rejectFirst && writes.length === 1) {
@@ -84,7 +84,7 @@ for (const duration of [72, 80, 100, 101, 600]) {
         assert.equal(s.writes.at(-1).event, "ended");
         assert.ok(s.writes.length < duration / 2);
         assert.equal(s.writes[0].event, "play");
-        assert.ok(s.writes.every(p => p.key === "a".repeat(64) && /^[a-f0-9]{32}$/.test(p.batchid)));
+        assert.ok(s.writes.every(p => p.key === "a".repeat(88) && /^[a-f0-9]{32}$/.test(p.batchid)));
         assert.equal(new Set(s.writes.map(p => p.batchid)).size, s.writes.length);
     });
 }
@@ -141,4 +141,27 @@ test("retry reuses the exact batch id and preserves subsequent observations", as
     await s.settle();
     assert.equal(s.writes.at(-1).event, "pause");
     assert.equal(Object.keys(s.map).length, 5);
+});
+
+test("server-issued key scopes monotonically increasing batch identifiers", async() => {
+    const key = "1234567890abcdef12345678" + "b".repeat(64);
+    const s = setup(5, false, key);
+    s.tracker.observe(0, 10, "play");
+    await s.settle();
+    await s.advance(1000);
+    s.tracker.observe(1, 10, "pause");
+    await s.settle();
+    assert.equal(s.writes[0].batchid, key.slice(0, 24) + "00000001");
+    assert.equal(s.writes[1].batchid, key.slice(0, 24) + "00000002");
+    assert.equal(s.writes[0].key, key);
+});
+
+test("old unscoped keys do not send progress", async() => {
+    const s = setup(5, false, "a".repeat(64));
+    s.tracker.observe(0, 10, "play");
+    await s.settle();
+    await s.advance(1000);
+    s.tracker.observe(1, 10, "pause");
+    await s.settle();
+    assert.equal(s.writes.length, 0);
 });

@@ -108,11 +108,7 @@ class progress extends external_api {
         self::validate_context($context);
         require_capability('mod/supervideo:view', $context);
 
-        $currenttime = max(0, (int)$currenttime);
-        $duration = max(0, (int)$duration);
-        if ($duration > 0) {
-            $currenttime = min($currenttime, $duration);
-        }
+        supervideo_view::validate_batch($currenttime, $duration, $params['event'], $params['rate']);
 
         // A progress map has at most 100 watched segments plus index zero.
         // Normalising it here avoids oversized or malformed payloads.
@@ -123,14 +119,11 @@ class progress extends external_api {
         if (!is_array($decodedmap)) {
             throw new invalid_parameter_exception('The progress map is invalid.');
         }
-        if (!preg_match('/^[a-f0-9]{64}$/D', $params['key'])) {
+        if (!preg_match('/^[a-f0-9]{88}$/D', $params['key'])) {
             throw new invalid_parameter_exception('Invalid progress key. Reload the activity.');
         }
         if (!preg_match('/^[a-f0-9]{32}$/D', $params['batchid'])) {
             throw new invalid_parameter_exception('Invalid progress batch identifier.');
-        }
-        if (!in_array($params['event'], ['play', 'pause', 'progress', 'ended'], true)) {
-            throw new invalid_parameter_exception('Invalid playback event.');
         }
         $normalisedmap = [];
         foreach ($decodedmap as $position => $watched) {

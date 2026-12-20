@@ -37,11 +37,12 @@ define([], function() {
         let closed = false;
         let playing = false;
         let sequence = 0;
-        const instance = Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, "0")).join("");
+        // The server chooses the instance ID; a client cannot invent a new replay namespace.
+        const instance = typeof config.key === "string" && /^[a-f0-9]{88}$/.test(config.key) ? config.key.slice(0, 24) : "";
         const queue = [];
 
         function drain() {
-            if (busy || !queue.length || !config.key) {
+            if (busy || !queue.length || !instance) {
                 return;
             }
             busy = true;
@@ -78,7 +79,7 @@ define([], function() {
                 clearTimeout(timer);
                 timer = null;
             }
-            if (!latest || !config.key) {
+            if (!latest || !instance || sequence >= 0xffffffff) {
                 return;
             }
             const payload = Object.assign({}, latest, {

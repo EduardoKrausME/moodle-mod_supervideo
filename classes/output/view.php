@@ -87,6 +87,7 @@ class view {
         $this->caneditsettings = has_capability("moodle/course:manageactivities", $context);
         $this->config = config_util::get_config($supervideo);
 
+        require_capability("mod/supervideo:view", $this->context);
         $this->supervideoview = supervideo_view::create($cm->id);
 
         if ($this->config->distractionfreemode) {
@@ -102,8 +103,6 @@ class view {
                 $this->freemode = false;
             }
         }
-
-        require_capability("mod/supervideo:view", $this->context);
     }
 
     /**

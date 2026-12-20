@@ -103,7 +103,7 @@ function setup(api = true) {
     context.supervideoPlaybackLoaded({
         content: {type: "youtube", providerid: "M7lc1UVf-VE"},
         config: {viewid: 8, currenttime: 10, showcontrols: 1, autoplay: 0, datamap: "",
-            progresskey: "a".repeat(64), progressinterval: 5}
+            progresskey: "a".repeat(88), progressinterval: 5}
     });
     run(0);
     return {context, timers, players, writes, scripts, run, yt};
@@ -144,7 +144,7 @@ test("observed progress is flushed before failure and retry resumes once", async
     assert.equal(s.writes[1].payload.event, "pause");
     assert.equal(s.writes[1].payload.view_id, 8);
     assert.equal(s.writes[1].payload.currenttime, 20);
-    assert.equal(s.writes[1].payload.key, "a".repeat(64));
+    assert.equal(s.writes[1].payload.key, "a".repeat(88));
     s.context.supervideoRetryYoutube();
     s.context.supervideoRetryYoutube();
     assert.equal(s.players.length, 2);

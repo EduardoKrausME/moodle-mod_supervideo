@@ -33,6 +33,20 @@ use mod_supervideo\service\progress;
 #[\PHPUnit\Framework\Attributes\CoversClass(supervideo_view::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(progress::class)]
 final class progress_batch_test extends advanced_testcase {
+    /** @var array Per-player sequence counters. */
+    private $sequences = [];
+
+    /**
+     * Return the next batch identifier for the issued player key.
+     *
+     * @param string $key Player key.
+     * @return string
+     */
+    private function next_batchid(string $key): string {
+        $sessionid = substr($key, 0, 24);
+        $this->sequences[$sessionid] = ($this->sequences[$sessionid] ?? 0) + 1;
+        return $sessionid . sprintf('%08x', $this->sequences[$sessionid]);
+    }
     /**
      * Set up a viewing owned by an enrolled student.
      *
@@ -67,6 +81,10 @@ final class progress_batch_test extends advanced_testcase {
         global $DB;
         $state = json_decode($DB->get_field('supervideo_view', 'progressstate', ['id' => $viewid]), true);
         $state['clock'] = (int)round(microtime(true) * 1000) - $seconds * 1000;
+        foreach ($state['sessions'] as &$session) {
+            $session['lastseen'] = min((int)$session['lastseen'], $state['clock']);
+        }
+        unset($session);
         $DB->set_field('supervideo_view', 'progressstate', json_encode($state), ['id' => $viewid]);
     }
 
@@ -83,7 +101,7 @@ final class progress_batch_test extends advanced_testcase {
      */
     private function batch(int $viewid, string $key, int $time, array $map, string $event, ?string $batchid = null): array {
         return progress::save($viewid, $time, 72, 100, json_encode($map), $key,
-            $batchid ?? bin2hex(random_bytes(16)), $event, 1);
+            $batchid ?? $this->next_batchid($key), $event, 1);
     }
 
     /**
@@ -92,7 +110,7 @@ final class progress_batch_test extends advanced_testcase {
     public function test_complete_batched_viewing(): void {
         $view = $this->viewing();
         $key = supervideo_view::progress_key($view->id);
-        $this->assertSame(64, strlen($key));
+        $this->assertSame(88, strlen($key));
         $result = $this->batch($view->id, $key, 0, [], 'play');
         $this->assertSame(0, $result['percent']);
 
@@ -114,7 +132,7 @@ final class progress_batch_test extends advanced_testcase {
         $view = $this->viewing();
         supervideo_view::progress_key($view->id);
         $this->expectException(invalid_parameter_exception::class);
-        $this->batch($view->id, str_repeat('a', 64), 72, array_fill(1, 72, 1), 'ended');
+        $this->batch($view->id, str_repeat('a', 88), 72, array_fill(1, 72, 1), 'ended');
     }
 
     /**
@@ -125,7 +143,7 @@ final class progress_batch_test extends advanced_testcase {
         $key = supervideo_view::progress_key($view->id);
         $this->batch($view->id, $key, 0, [], 'play');
         $this->elapse($view->id, 2);
-        $batchid = bin2hex(random_bytes(16));
+        $batchid = $this->next_batchid($key);
         $map = array_fill(1, 72, 1);
         $result = $this->batch($view->id, $key, 72, $map, 'pause', $batchid);
         $this->assertCount(2, json_decode($result['map'], true));
@@ -135,6 +153,178 @@ final class progress_batch_test extends advanced_testcase {
         $this->elapse($view->id, 1);
         $next = $this->batch($view->id, $key, 72, $map, 'pause');
         $this->assertCount(3, json_decode($next['map'], true));
+    }
+
+    /**
+     * Submit directly to analytics for security tests without relying on the webservice wrapper.
+     *
+     * @param int $viewid Viewing record.
+     * @param string $key Authorised player key.
+     * @param int $time Reported position.
+     * @param array $map Candidate segments.
+     * @param string $event Player event.
+     * @param string|null $batchid Batch identifier, including a replay.
+     * @param int $duration Media duration.
+     * @param float $rate Playback rate.
+     * @return array
+     */
+    private function analytics_batch(
+        int $viewid,
+        string $key,
+        int $time,
+        array $map,
+        string $event,
+        ?string $batchid = null,
+        int $duration = 72,
+        float $rate = 1.0
+    ): array {
+        return supervideo_view::update($viewid, $time, $duration, $map, $key,
+            $batchid ?? $this->next_batchid($key), $event, $rate);
+    }
+
+    /**
+     * Paused or unstarted sessions cannot be activated by a progress message.
+     */
+    public function test_progress_without_play_earns_nothing(): void {
+        global $DB;
+        $view = $this->viewing();
+        $key = supervideo_view::progress_key($view->id);
+        $forgedmap = array_fill(1, 72, 1);
+        $this->analytics_batch($view->id, $key, 72, $forgedmap, 'progress');
+        $this->elapse($view->id, 30);
+        $result = $this->analytics_batch($view->id, $key, 72, $forgedmap, 'ended');
+        $this->assertSame(0, $result['percent']);
+        $this->assertSame(0, (int)$DB->get_field('supervideo_view', 'duration', ['id' => $view->id]));
+    }
+
+    /**
+     * A stale play batch cannot restart the player after more than 64 writes.
+     */
+    public function test_old_sequence_cannot_reopen_paused_session(): void {
+        $view = $this->viewing();
+        $key = supervideo_view::progress_key($view->id);
+        $first = $this->next_batchid($key);
+        $this->analytics_batch($view->id, $key, 0, [], 'play', $first);
+        $this->elapse($view->id, 1);
+        $this->analytics_batch($view->id, $key, 1, [1 => 1], 'pause');
+        for ($i = 0; $i < 70; $i++) {
+            $this->analytics_batch($view->id, $key, 1, [1 => 1], 'pause');
+        }
+        $replay = $this->analytics_batch($view->id, $key, 0, [], 'play', $first);
+        $this->elapse($view->id, 15);
+        $result = $this->analytics_batch($view->id, $key, 72, array_fill(1, 72, 1), 'progress');
+        $this->assertSame($replay, $result);
+        $this->assertCount(1, json_decode($result['map'], true));
+    }
+
+    /**
+     * Two authorised tabs share one budget and cannot multiply elapsed time.
+     */
+    public function test_concurrent_players_share_budget(): void {
+        $view = $this->viewing();
+        $this->assertSame((int)$view->id, (int)supervideo_view::create($view->cm_id)->id);
+        $first = supervideo_view::progress_key($view->id);
+        $second = supervideo_view::progress_key($view->id);
+        $this->assertNotSame($first, $second);
+        $this->analytics_batch($view->id, $first, 0, [], 'play');
+        $this->analytics_batch($view->id, $second, 20, [], 'play');
+        $this->elapse($view->id, 10);
+        $this->analytics_batch($view->id, $first, 10, array_fill(1, 10, 1), 'progress');
+        $result = $this->analytics_batch($view->id, $second, 30, array_fill(21, 10, 1), 'progress');
+        $this->assertCount(10, json_decode($result['map'], true));
+    }
+
+    /**
+     * A batch identifier from another player session cannot be reused.
+     */
+    public function test_batch_requires_matching_session(): void {
+        $view = $this->viewing();
+        $first = supervideo_view::progress_key($view->id);
+        $second = supervideo_view::progress_key($view->id);
+        $this->expectException(invalid_parameter_exception::class);
+        $this->analytics_batch($view->id, $first, 0, [], 'play', $this->next_batchid($second));
+    }
+
+    /**
+     * Expired keys are rejected, even when their signature is valid.
+     */
+    public function test_expired_key_rejected(): void {
+        global $DB;
+        $view = $this->viewing();
+        $key = supervideo_view::progress_key($view->id);
+        $state = json_decode($DB->get_field('supervideo_view', 'progressstate', ['id' => $view->id]), true);
+        $state['sessions'][substr($key, 0, 24)]['expires'] = 1;
+        $DB->set_field('supervideo_view', 'progressstate', json_encode($state), ['id' => $view->id]);
+        $this->expectException(invalid_parameter_exception::class);
+        $this->analytics_batch($view->id, $key, 0, [], 'play');
+    }
+
+    /**
+     * Source replacement invalidates old keys without deleting historical views.
+     */
+    public function test_source_change_invalidates_key_and_preserves_view(): void {
+        global $DB;
+        $view = $this->viewing();
+        $key = supervideo_view::progress_key($view->id);
+        $this->analytics_batch($view->id, $key, 0, [], 'play');
+        $this->elapse($view->id, 3);
+        $this->analytics_batch($view->id, $key, 3, array_fill(1, 3, 1), 'pause');
+        $cm = get_coursemodule_from_id('supervideo', $view->cm_id);
+        $DB->set_field('supervideo', 'videourl', 'https://example.com/replacement.mp4', ['id' => $cm->instance]);
+        $newview = supervideo_view::create($view->cm_id);
+        $this->assertNotSame((int)$view->id, (int)$newview->id);
+        $this->assertSame(4, (int)$DB->get_field('supervideo_view', 'percent', ['id' => $view->id]));
+        $this->assertSame(0, (int)$newview->percent);
+        $this->expectException(invalid_parameter_exception::class);
+        $this->analytics_batch($view->id, $key, 72, array_fill(1, 72, 1), 'ended');
+    }
+
+    /**
+     * Duration cannot be replaced by a smaller denominator once the session starts.
+     */
+    public function test_duration_change_rejected(): void {
+        $view = $this->viewing();
+        $key = supervideo_view::progress_key($view->id);
+        $this->analytics_batch($view->id, $key, 0, [], 'play');
+        $this->expectException(invalid_parameter_exception::class);
+        $this->analytics_batch($view->id, $key, 1, [1 => 1], 'ended', null, 1);
+    }
+
+    /**
+     * Invalid rates cannot influence the server budget.
+     */
+    public function test_invalid_rate_rejected(): void {
+        $view = $this->viewing();
+        $key = supervideo_view::progress_key($view->id);
+        $this->expectException(invalid_parameter_exception::class);
+        $this->analytics_batch($view->id, $key, 0, [], 'play', null, 72, 20);
+    }
+
+    /**
+     * A requested multiplier cannot exceed the administrator's configured maximum.
+     */
+    public function test_configured_rate_limit(): void {
+        $view = $this->viewing();
+        set_config('speed', '1', 'supervideo');
+        $key = supervideo_view::progress_key($view->id);
+        $this->analytics_batch($view->id, $key, 0, [], 'play', null, 72, 4);
+        $this->elapse($view->id, 5);
+        $result = $this->analytics_batch($view->id, $key, 72, array_fill(1, 72, 1), 'pause', null, 72, 4);
+        $this->assertCount(5, json_decode($result['map'], true));
+    }
+
+    /**
+     * An abandoned player cannot earn unlimited credit while no heartbeat reaches the server.
+     */
+    public function test_abandoned_player_credit_is_bounded(): void {
+        $view = $this->viewing();
+        set_config('speed', '1', 'supervideo');
+        set_config('progressinterval', 5, 'supervideo');
+        $key = supervideo_view::progress_key($view->id);
+        $this->analytics_batch($view->id, $key, 0, [], 'play');
+        $this->elapse($view->id, 60);
+        $result = $this->analytics_batch($view->id, $key, 72, array_fill(1, 72, 1), 'pause');
+        $this->assertCount(30, json_decode($result['map'], true));
     }
 
     /**
