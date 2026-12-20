@@ -22,10 +22,8 @@
  */
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
-const source = file => fs.readFileSync(path.join(__dirname, "../..", file), "utf8");
+const {readAmd} = require("./amd_asset");
 
 function setup() {
     let now = 0;
@@ -40,7 +38,7 @@ function setup() {
         clearTimeout: key => timers.delete(key)
     };
     vm.createContext(context);
-    vm.runInContext(source("amd/src/progress_batcher.js"), context);
+    vm.runInContext(readAmd("progress_batcher"), context);
     const tracker = progress.create({
         key: "a".repeat(88), viewid: 15, interval: 5,
         send: async payload => {
@@ -323,7 +321,7 @@ test("web iframe handlers reject wrong window/origin and use the configured batc
             return {success: true, map: args.map, percent: args.percent};
         })]}, {}, {}, {}, {}, {}, s.progress);
     };
-    vm.runInContext(source("amd/src/player_create.js"), s.context);
+    vm.runInContext(readAmd("player_create"), s.context);
     web._internal_resize = () => {};
     web._markers_create = markerStub;
     web._internal_showprogress = () => {};
@@ -394,7 +392,7 @@ test("web YouTube flushes the safe position on buffering and Google Drive never 
             return {success: true, map: args.map, percent: args.percent};
         })]}, {}, {}, {}, {}, {}, s.progress);
     };
-    vm.runInContext(source("amd/src/player_create.js"), s.context);
+    vm.runInContext(readAmd("player_create"), s.context);
     web._internal_resize = () => {};
     web._markers_create = markerStub;
     web._internal_showprogress = () => {};
@@ -423,7 +421,20 @@ test("web YouTube flushes the safe position on buffering and Google Drive never 
     assert.equal(writes.length, count);
 });
 
-test("the AMD assets served by Moodle are synchronised before the separate minification stage", () => {
-    assert.equal(source("amd/src/player_create.js"), source("amd/build/player_create.min.js"));
-    assert.equal(source("amd/src/progress_batcher.js"), source("amd/build/progress_batcher.min.js"));
+test("the minified AMD assets preserve dependencies and exported public APIs", () => {
+    for (const module of ["player_create", "progress_batcher"]) {
+        function inspect(variant) {
+            let dependencies;
+            let api;
+            vm.runInNewContext(readAmd(module, variant), {
+                define: (deps, factory) => {
+                    dependencies = [...deps];
+                    api = factory();
+                }
+            });
+            return {dependencies, exports: Object.keys(api).sort(), types: Object.keys(api).sort().map(key => typeof api[key])};
+        }
+        assert.ok(readAmd(module, "build").length < readAmd(module, "src").length);
+        assert.deepEqual(inspect("build"), inspect("src"));
+    }
 });

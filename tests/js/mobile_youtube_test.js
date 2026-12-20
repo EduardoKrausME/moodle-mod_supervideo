@@ -25,6 +25,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const {readAmd} = require("./amd_asset");
 
 const source = fs.readFileSync(path.join(__dirname, "../../js/mobileapp/player.js"), "utf8");
 
@@ -125,7 +126,7 @@ function setup(api = true) {
     context.window.removeEventListener = name => messages.delete(name);
     vm.createContext(context);
     context.define = (dependencies, factory) => { context.supervideoProgress = factory(); };
-    vm.runInContext(fs.readFileSync(path.join(__dirname, "../../amd/src/progress_batcher.js"), "utf8"), context);
+    vm.runInContext(readAmd("progress_batcher"), context);
     vm.runInContext(source, context);
     context.supervideoPlaybackLoaded({
         content: {type: "youtube", providerid: "M7lc1UVf-VE"},

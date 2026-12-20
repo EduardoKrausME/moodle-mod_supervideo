@@ -25,6 +25,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const {readAmd} = require("./amd_asset");
 
 function source(file) {
     return fs.readFileSync(path.join(__dirname, "../..", file), "utf8");
@@ -38,7 +39,7 @@ function extract(file) {
     return content.slice(start, end + 1).trim();
 }
 
-function setup(native = false, playlist = null) {
+function fixture(native = false, playlist = null) {
     const events = new Map();
     const timers = new Map();
     const instances = [];
@@ -49,7 +50,7 @@ function setup(native = false, playlist = null) {
         static isSupported() { return true; }
         static Events = {LEVEL_LOADED: "level", MANIFEST_PARSED: "manifest", ERROR: "error"};
         static ErrorTypes = {MEDIA_ERROR: "media", NETWORK_ERROR: "network"};
-        constructor() { this.events = new Map(); instances.push(this); }
+        constructor() { this.events = new Map(); this.levels = []; instances.push(this); }
         on(event, handler) { this.events.set(event, handler); }
         emit(event, data) { this.events.get(event)?.(event, data); }
         loadSource(url) { this.url = url; }
@@ -59,11 +60,22 @@ function setup(native = false, playlist = null) {
         startLoad() { this.restarted = true; }
     }
     const media = {
-        duration: 120, currentTime: 0, readyState: 1,
+        duration: 120, currentTime: 0, readyState: 1, paused: true, playbackRate: 1,
         canPlayType: () => native ? "probably" : "",
-        addEventListener: (event, handler) => events.set(event, handler),
-        removeEventListener: event => events.delete(event),
-        pause() {},
+        addEventListener(event, handler) {
+            if (!events.has(event)) {
+                events.set(event, new Set());
+            }
+            events.get(event).add(handler);
+        },
+        removeEventListener(event, handler) {
+            events.get(event)?.delete(handler);
+            if (events.get(event)?.size === 0) {
+                events.delete(event);
+            }
+        },
+        emit(event) { [...(events.get(event) || [])].forEach(handler => handler()); },
+        pause() { this.paused = true; },
         removeAttribute(name) { delete this[name]; },
         load() {}
     };
@@ -80,11 +92,17 @@ function setup(native = false, playlist = null) {
         setTimeout: (fn, delay) => { timers.set(++next, {fn, delay}); return next; },
         clearTimeout: id => timers.delete(id)
     };
+    return {context, media, instances, events, modes, errors, timers};
+}
+
+function setup(native = false, playlist = null) {
+    const f = fixture(native, playlist);
+    const {context, media, modes, errors} = f;
     const create = vm.runInNewContext(extract("js/mobileapp/player.js") + "\ncreateHlsController", context);
     const callbacks = {resume: 12, mode: m => modes.push(m), ready() {}, error: e => errors.push(e)};
     const controller = create(media, "https://example.com/movie.m3u8?token=abc&expires=123", callbacks);
     controller.start();
-    return {create, callbacks, controller, media, instances, events, modes, errors, timers};
+    return {...f, create, callbacks, controller};
 }
 
 test("web and mobile use the same controller", () => {
@@ -168,11 +186,124 @@ test("two simultaneous controllers keep HLS instances independent", () => {
     second.stop();
 });
 
-test("compiled AMD includes exactly the same HLS controller and player methods", () => {
-    const web = source("amd/src/player_create.js");
-    const build = source("amd/build/player_create.min.js");
-    const helper = web.slice(web.indexOf("    /**\n     * Own one HLS"), web.indexOf("    var player_create = {")).trim();
-    const methods = web.slice(web.indexOf("        resource_hls:"), web.indexOf("        vimeo:")).trim().replace(/,\s*$/, "");
-    assert.equal(build.includes(helper), true);
-    assert.equal(build.includes(methods), true);
+// Exercise the actual web AMD entry point, rather than searching generated JS for
+// unminified function text. The same fixture runs for both variants.
+function setupWeb(native = false, playlist = null) {
+    const f = fixture(native, playlist);
+    const {context, media} = f;
+    const status = {};
+    const map = {hidden: false};
+    const writes = [];
+    const controllers = [];
+    const players = [];
+    const host = {
+        dataset: {
+            videourl: "https://example.com/movie.m3u8?token=abc&expires=123",
+            showcontrols: "1", autoplay: "false", controls: "progress", speed: "1",
+            hlsUnknown: "unknown", hlsLive: "live", hlsError: "error"
+        },
+        prepend(video) { assert.equal(video, media); },
+        querySelector() { return status; }
+    };
+    context.document = {
+        getElementById: id => id === "hls" ? host : id === "map-visualization" ? map : null,
+        createElement: () => media,
+        addEventListener() {},
+        removeEventListener() {}
+    };
+    context.window.addEventListener = () => {};
+    let progress;
+    context.define = (_, factory) => { progress = factory(); };
+    vm.createContext(context);
+    vm.runInContext(readAmd("progress_batcher"), context);
+    const makeController = available => {
+        const controller = {
+            available, setAvailable(value) { this.available = value; },
+            stop() { this.stopped = true; }
+        };
+        controllers.push(controller);
+        return controller;
+    };
+    let web;
+    context.define = (_, factory) => {
+        web = factory(
+            () => ({empty() {}}),
+            {call: ([{args}]) => [Promise.resolve().then(() => {
+                writes.push(args);
+                return {success: true, map: args.map, percent: args.percent, duration: args.duration};
+            })]},
+            {exception: error => { throw error; }},
+            function PlayerRender() {
+                this.elements = {container: {}};
+                this.destroy = () => { this.destroyed = true; };
+                players.push(this);
+            },
+            {},
+            {attach: (_, __, ___, options) => makeController(options.available), mayReport: () => true},
+            {native: (_, __, ___, options) => makeController(options.available)},
+            progress
+        );
+    };
+    vm.runInContext(readAmd("player_create"), context);
+    let cleanup;
+    web._internal_showprogress = () => {};
+    web._cleanup_when_removed = (_, callback) => { cleanup = callback; };
+    web.configure_progress("a".repeat(88), 5, "{}");
+    web.resource_video(21, 12, "hls", true, {}, {});
+    return {...f, web, status, map, writes, controllers, players, cleanup};
+}
+
+test("web AMD HLS only reports VOD, restores the saved time and cleans up actual playback", async() => {
+    const s = setupWeb();
+    const h = s.instances[0];
+    s.media.paused = false;
+    s.media.emit("play");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(s.writes.length, 0);
+    assert.equal(s.status.textContent, "unknown");
+    assert.equal(s.map.hidden, true);
+    h.emit("manifest", {});
+    assert.equal(s.players.length, 1);
+    assert.equal(s.controllers.length, 2);
+    assert.ok(s.controllers.every(c => !c.available));
+    h.emit("level", {details: {live: false}});
+    assert.equal(s.media.currentTime, 12);
+    assert.equal(s.map.hidden, false);
+    assert.equal(s.status.hidden, true);
+    assert.ok(s.controllers.every(c => c.available));
+    s.media.emit("playing");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(s.writes.length, 1);
+    assert.equal(s.writes[0].event, "play");
+    assert.equal(s.writes[0].currenttime, 12);
+    assert.equal(s.writes[0].view_id, 21);
+    s.cleanup();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(s.writes.at(-1).event, "pause");
+    assert.equal(h.destroyed, true);
+    assert.equal(s.players[0].destroyed, true);
+    assert.ok(s.controllers.every(c => c.stopped));
+    assert.equal(s.events.size, 0);
+});
+
+test("web AMD HLS keeps live streams untracked and bounds fatal recovery", async() => {
+    const s = setupWeb();
+    const h = s.instances[0];
+    h.emit("manifest", {});
+    h.emit("level", {details: {live: true}});
+    h.emit("level", {details: {live: false}});
+    s.media.paused = false;
+    s.media.emit("playing");
+    s.media.currentTime = 20;
+    s.media.emit("timeupdate");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(s.writes.length, 0);
+    assert.equal(s.status.textContent, "live");
+    assert.equal(s.map.hidden, true);
+    h.emit("error", {fatal: true, type: "media"});
+    assert.equal(h.recovered, true);
+    h.emit("error", {fatal: true, type: "media"});
+    assert.equal(h.destroyed, true);
+    assert.equal(s.status.textContent, "error");
+    s.cleanup();
 });

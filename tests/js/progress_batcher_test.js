@@ -21,11 +21,10 @@
  */
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 const {webcrypto} = require("node:crypto");
-const source = fs.readFileSync(path.join(__dirname, "../../amd/src/progress_batcher.js"), "utf8");
+const {readAmd} = require("./amd_asset");
+const source = readAmd("progress_batcher");
 
 function setup(interval = 10, rejectFirst = false, issuedKey = "a".repeat(88), options = {}) {
     let now = 0;
