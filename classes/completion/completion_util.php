@@ -17,6 +17,7 @@
 namespace mod_supervideo\completion;
 
 use dml_exception;
+use mod_supervideo\analytics\supervideo_view;
 
 /**
  * Completion Util class
@@ -46,17 +47,6 @@ class completion_util {
             return true;
         }
 
-        $sql = "
-         SELECT MAX(percent)
-           FROM {supervideo_view}
-          WHERE cm_id = :cm_id
-            AND user_id = :user_id";
-        $params = [
-            "cm_id" => $cm->id,
-            "user_id" => $userid,
-        ];
-        $userpercent = $DB->get_field_sql($sql, $params);
-
-        return (int) ($userpercent ?? 0) >= (int) $supervideo->completionpercent;
+        return supervideo_view::best_percent((int)$cm->id, (int)$userid) >= (int)$supervideo->completionpercent;
     }
 }

@@ -20,6 +20,7 @@ use coding_exception;
 use completion_info;
 use dml_exception;
 use moodle_exception;
+use mod_supervideo\analytics\supervideo_view;
 
 /**
  * Grades implementation for mod_supervideo.
@@ -31,48 +32,93 @@ use moodle_exception;
 class grades_util {
 
     /**
-     * Function update
+     * Synchronize the activity's best historical grade and automatic completion.
+     * The caller holds the activity/user progress lock and delegated transaction.
      *
-     * @param $cmid
-     * @param $percent
-     *
-     * @throws coding_exception
-     * @throws dml_exception
-     * @throws moodle_exception
+     * @param int $cmid Course module.
+     * @param int|null $percent Legacy caller argument; the persisted best percent is authoritative.
+     * @return void
      */
-    public static function update($cmid, $percent) {
+    public static function update($cmid, $percent = null): void {
         global $DB, $CFG, $USER;
-
         require_once("{$CFG->libdir}/completionlib.php");
 
         $cm = get_coursemodule_from_id('supervideo', $cmid, 0, false, MUST_EXIST);
         $course = get_course($cm->course);
         $supervideo = $DB->get_record('supervideo', ['id' => $cm->instance], '*', MUST_EXIST);
+        $best = supervideo_view::best_percent((int)$cmid, (int)$USER->id);
+
+        self::write_grade($supervideo, (int)$USER->id, $best);
 
         $completion = new completion_info($course);
-        if ($completion->is_enabled($cm)) {
-            if ($percent >= $supervideo->completionpercent) {
-                $completion->update_state($cm, COMPLETION_COMPLETE);
-            }
+        $threshold = (int)$supervideo->completionpercent;
+        if ($threshold > 0 && $best >= $threshold && $completion->is_enabled($cm) == COMPLETION_TRACKING_AUTOMATIC) {
+            // Let Moodle evaluate view, grade, custom rules and overrides together.
+            $completion->update_state($cm, COMPLETION_COMPLETE, $USER->id);
+        }
+    }
+
+    /**
+     * Synchronize a user's grade from all saved attempts when Moodle requests an update.
+     *
+     * @param object $supervideo Activity.
+     * @param int $cmid Course module.
+     * @param int $userid User.
+     * @return void
+     */
+    public static function sync_user_grade(object $supervideo, int $cmid, int $userid): void {
+        $lock = supervideo_view::lock($cmid, $userid);
+        try {
+            self::write_grade($supervideo, $userid, supervideo_view::best_percent($cmid, $userid));
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Update the raw grade only when it increases, never overwrite overrides or locked grades.
+     * A gradebook failure other than an intentional lock must be surfaced to the caller.
+     *
+     * @param object $supervideo Activity.
+     * @param int $userid User.
+     * @param int $percent Best persisted progress.
+     * @return void
+     */
+    private static function write_grade(object $supervideo, int $userid, int $percent): void {
+        global $CFG;
+        if (empty($supervideo->grade_approval) || $percent <= 0) {
+            return;
+        }
+        require_once("{$CFG->libdir}/gradelib.php");
+        $item = \grade_item::fetch([
+            'courseid' => $supervideo->course,
+            'itemtype' => 'mod',
+            'itemmodule' => 'supervideo',
+            'iteminstance' => $supervideo->id,
+            'itemnumber' => 0,
+        ]);
+        if ($item && $item->is_locked()) {
+            return;
+        }
+        $grade = $item ? \grade_grade::fetch(['itemid' => $item->id, 'userid' => $userid]) : false;
+        if ($grade && ($grade->is_locked() || $grade->is_overridden() ||
+                ($grade->rawgrade !== null && (float)$grade->rawgrade >= $percent))) {
+            return;
         }
 
-        if ($supervideo->grade_approval == 1) {
-            $grade = [
-                "userid" => $USER->id,
-                "rawgrade" => $percent,
-            ];
-
-            require_once("{$CFG->libdir}/gradelib.php");
-            $grades = grade_get_grades($course->id, 'mod', 'supervideo', $supervideo->id, $USER->id);
-            if (isset($grades->items[0]->grades)) {
-                foreach ($grades->items[0]->grades as $gradeitem) {
-                    if (intval($percent) > intval($gradeitem->grade)) {
-                        self::grade_item_update($supervideo, $grade);
-                        break;
-                    }
-                }
-            }
+        $newgrade = ['userid' => $userid, 'rawgrade' => $percent];
+        $status = $item ?
+            grade_update('mod/supervideo', $supervideo->course, 'mod', 'supervideo', $supervideo->id, 0, $newgrade) :
+            self::grade_item_update($supervideo, $newgrade);
+        if ($status === GRADE_UPDATE_OK || $status === GRADE_UPDATE_ITEM_LOCKED) {
+            return;
         }
+        // A teacher could have locked the individual's grade between the read and grade_update().
+        $grade = $item ? \grade_grade::fetch(['itemid' => $item->id, 'userid' => $userid]) : false;
+        if ($grade && ($grade->is_locked() || $grade->is_overridden())) {
+            return;
+        }
+        throw new coding_exception("Super Video grade update failed with status {$status}.");
     }
 
     /**

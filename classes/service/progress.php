@@ -148,6 +148,7 @@ class progress extends external_api {
             'exec' => new external_value(PARAM_RAW),
             'map' => new external_value(PARAM_RAW, 'Accepted segments'),
             'percent' => new external_value(PARAM_INT, 'Accepted percentage'),
+            'duration' => new external_value(PARAM_INT, 'Canonical recording duration'),
         ]);
     }
 }

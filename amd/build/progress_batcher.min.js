@@ -20,13 +20,54 @@
  * @license http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 define([], function() {
+    // Preserve one-based positions from both historical JSON arrays and sparse objects.
+    function normalizeMap(input, length = 100) {
+        const map = {};
+        Object.entries(input && typeof input === "object" ? input : {}).forEach(([key, value]) => {
+            if (/^[1-9]\d*$/.test(key) && Number(key) <= length && (value === 1 || value === true || value === "1")) {
+                map[key] = 1;
+            }
+        });
+        return map;
+    }
+
+    function mapPercent(map, duration) {
+        const length = Math.min(100, duration);
+        return length > 0 ? Math.floor(Object.keys(normalizeMap(map, length)).length * 100 / length) : 0;
+    }
+
+    function rebaseMap(map, from, to) {
+        const oldLength = Math.min(100, from);
+        const newLength = Math.min(100, to);
+        const result = {};
+        if (oldLength && newLength) {
+            for (let i = 1; i <= newLength; i++) {
+                const first = Math.floor((i - 1) * oldLength / newLength) + 1;
+                const last = Math.ceil(i * oldLength / newLength);
+                let covered = true;
+                for (let j = first; j <= last; j++) {
+                    covered = covered && map[j] === 1;
+                }
+                if (covered) {
+                    result[i] = 1;
+                }
+            }
+        }
+        return result;
+    }
+
     /**
      * Create an isolated progress tracker.
      * @param {Object} config Initial data and transport.
      * @returns {Object} Tracker.
      */
     function create(config) {
-        const map = Object.assign({}, config.map || {});
+        let canonical = Math.max(0, Math.floor(Number(config.duration) || 0));
+        let map = normalizeMap(config.map, canonical ? Math.min(100, canonical) : 100);
+        let confirmed = Object.assign({}, map);
+        let confirmedPercent = config.percent == null ? mapPercent(confirmed, canonical) :
+            Math.max(0, Math.min(100, Number(config.percent) || 0));
+        let durationError = false;
         const interval = 1000 * (Number(config.interval) || 10);
         let last = null;
         let runStart = null;
@@ -43,6 +84,12 @@ define([], function() {
         const instance = typeof config.key === "string" && /^[a-f0-9]{88}$/.test(config.key) ? config.key.slice(0, 24) : "";
         const queue = [];
 
+        function notify() {
+            if (config.change && latest) {
+                config.change(Object.assign({}, confirmed), confirmedPercent, latest.currenttime, latest.duration);
+            }
+        }
+
         function drain() {
             if (busy || retry !== null || !queue.length || !instance) {
                 return;
@@ -54,11 +101,34 @@ define([], function() {
                 if (!result || !result.success) {
                     throw new Error("Progress was not acknowledged.");
                 }
-                Object.assign(map, JSON.parse(result.map || "{}"));
+                const acknowledged = Math.floor(Number(result.duration) || canonical);
+                if (acknowledged > 0 && canonical !== acknowledged) {
+                    const previous = canonical;
+                    map = rebaseMap(map, previous, acknowledged);
+                    if (latest && previous) {
+                        latest.currenttime = Math.floor(latest.currenttime * acknowledged / previous);
+                        latest.duration = acknowledged;
+                        if (last) {
+                            last.time *= acknowledged / previous;
+                        }
+                        if (runStart !== null) {
+                            runStart *= acknowledged / previous;
+                        }
+                    }
+                    canonical = acknowledged;
+                }
+                confirmed = normalizeMap(JSON.parse(result.map || "{}"), Math.min(100, canonical));
+                confirmedPercent = result.percent == null ? mapPercent(confirmed, canonical) :
+                    Math.max(0, Math.min(100, Number(result.percent) || 0));
+                Object.assign(map, confirmed);
+                if (latest) {
+                    latest.percent = mapPercent(map, canonical);
+                }
                 queue.shift();
                 attempted = null;
                 closeFailures = 0;
                 busy = false;
+                notify();
                 if (config.confirm) {
                     config.confirm(result, payload);
                 }
@@ -116,9 +186,27 @@ define([], function() {
             if (closed || !Number.isFinite(duration) || duration < 1 || !Number.isFinite(time)) {
                 return;
             }
-            const whole = Math.floor(duration);
+            const reported = Math.floor(duration);
+            if (!canonical) {
+                canonical = reported;
+                map = normalizeMap(map, Math.min(100, canonical));
+                confirmed = normalizeMap(confirmed, Math.min(100, canonical));
+                if (config.percent == null) {
+                    confirmedPercent = mapPercent(confirmed, canonical);
+                }
+            }
+            if (Math.abs(reported - canonical) > 1) {
+                suspend();
+                if (!durationError && config.error) {
+                    config.error(new Error("The reported video duration has changed. Reload the activity."));
+                }
+                durationError = true;
+                return;
+            }
+            durationError = false;
+            const whole = canonical;
             const length = Math.min(100, whole);
-            const position = Math.min(whole, Math.max(0, time));
+            const position = Math.min(whole, Math.max(0, time * whole / duration));
             const now = Number.isFinite(observedAt) ? Math.max(last ? last.at : 0, observedAt) : Date.now();
             const rateChanged = last !== null && last.rate !== rate;
             const implicitPlay = event === "progress" && !playing;
@@ -150,11 +238,8 @@ define([], function() {
                 }
             }
             last = {time: position, at: now, rate: rate};
-            const count = Array.from({length}, (_, i) => map[i + 1] ? 1 : 0).reduce((a, b) => a + b, 0);
-            latest = {currenttime: Math.floor(position), duration: whole, percent: Math.floor(count * 100 / length), rate: rate};
-            if (config.change) {
-                config.change(map, latest.percent, latest.currenttime, whole);
-            }
+            latest = {currenttime: Math.floor(position), duration: whole, percent: mapPercent(map, whole), rate: rate};
+            notify();
             if (event === "play" || implicitPlay) {
                 flush("play");
                 timer = setTimeout(() => {

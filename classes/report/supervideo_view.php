@@ -20,6 +20,7 @@ use coding_exception;
 use dml_exception;
 use html_writer;
 use mod_supervideo\util\url;
+use mod_supervideo\analytics\progress_map;
 use moodle_exception;
 use moodle_url;
 use table_sql;
@@ -238,7 +239,7 @@ class supervideo_view extends table_sql {
      * @return string
      */
     public function col_percent($linha) {
-        return "{$linha->percent}%";
+        return progress_map::clamp_percent($linha->percent) . "%";
     }
 
     /**
@@ -251,16 +252,11 @@ class supervideo_view extends table_sql {
     public function col_map($linha) {
         $htmlmap = "<div id='map-visualization' class='report'>";
 
-        $maps = json_decode($linha->map);
-        foreach ($maps as $id => $map) {
-            if ($id == 0) {
-                continue;
-            }
-            if ($map) {
-                $htmlmap .= "<div id='map-visualization-" . $id . "' style='opacity:1'></div>";
-            } else {
-                $htmlmap .= "<div id='map-visualization-" . $id . "'></div>";
-            }
+        $duration = (int)$linha->duration;
+        $maps = progress_map::decode($linha->map, $duration) ?? [];
+        for ($id = 1; $id <= progress_map::length($duration); $id++) {
+            $style = isset($maps[$id]) ? " style='opacity:1'" : "";
+            $htmlmap .= "<div id='map-visualization-{$id}'{$style}></div>";
         }
         $htmlmap .= "</div>";
         return $htmlmap;
@@ -311,13 +307,7 @@ class supervideo_view extends table_sql {
      * @throws dml_exception
      */
     public function query_db($pagesize, $useinitialsbar = true) {
-        global $CFG;
-
-        if ($CFG->dbtype == 'pgsql') {
-            $this->query_db_postgresql($pagesize, $useinitialsbar);
-        } else {
-            $this->query_db_default($pagesize, $useinitialsbar);
-        }
+        $this->query_db_default($pagesize, $useinitialsbar);
     }
 
     /**
@@ -339,13 +329,13 @@ class supervideo_view extends table_sql {
 
         $order = $this->get_sort_for_table($this->uniqueid);
         if (!$order) {
-            $order = "sv.user_id";
+            $order = "sv.user_id, sv.id";
         }
 
         if ($this->userid) {
             $params['user_id'] = $this->userid;
 
-            $this->sql = "SELECT sv.user_id, sv.currenttime, sv.duration, sv.percent, sv.timecreated, sv.timemodified, sv.map,
+            $this->sql = "SELECT sv.id, sv.user_id, sv.currenttime, sv.duration, sv.percent, sv.timecreated, sv.timemodified, sv.map,
                                  u.firstname, u.lastname, u.email,
                                  u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename
                             FROM {supervideo_view} sv
@@ -357,24 +347,20 @@ class supervideo_view extends table_sql {
                         ORDER BY {$order}";
 
             if ($pagesize != -1) {
-                $countsql = "SELECT COUNT(*)
-                               FROM (
-                                    SELECT COUNT(sv.id) AS cont
-                                     FROM {supervideo_view} sv
-                                     JOIN {user} u ON u.id = sv.user_id
-                                    WHERE sv.cm_id   = :cm_id
-                                      AND sv.user_id = :user_id
-                                      AND percent    > 0
-                                          {$where}
-                               ) AS c";
+                $countsql = "SELECT COUNT(sv.id)
+                               FROM {supervideo_view} sv
+                               JOIN {user} u ON u.id = sv.user_id
+                              WHERE sv.cm_id = :cm_id
+                                AND sv.user_id = :user_id
+                                AND sv.percent > 0 {$where}";
                 $total = $DB->get_field_sql($countsql, $params);
                 $this->pagesize($pagesize, $total);
             } else {
                 $this->pageable(false);
             }
         } else {
-            $this->sql = "SELECT sv.user_id, sv.cm_id, MAX(sv.currenttime) currenttime, MAX(sv.duration) duration,
-                                 MAX(sv.percent) percent, MAX(sv.timecreated) timecreated,
+            $this->sql = "SELECT sv.user_id, sv.cm_id, sv.currenttime, sv.duration,
+                                 sv.percent, sv.timecreated,
                                  u.firstname, u.lastname, u.email,
                                  (
                                     SELECT COUNT(*)
@@ -387,7 +373,14 @@ class supervideo_view extends table_sql {
                             FROM {supervideo_view} sv
                             JOIN {user} u ON u.id = sv.user_id
                            WHERE sv.cm_id = :cm_id {$where}
-                        GROUP BY sv.user_id
+                             AND NOT EXISTS (
+                                 SELECT 1
+                                   FROM {supervideo_view} better
+                                  WHERE better.cm_id = sv.cm_id
+                                    AND better.user_id = sv.user_id
+                                    AND (COALESCE(better.percent, 0) > COALESCE(sv.percent, 0)
+                                      OR (COALESCE(better.percent, 0) = COALESCE(sv.percent, 0) AND better.id > sv.id))
+                             )
                         ORDER BY {$order}";
 
             if ($pagesize != -1) {
@@ -413,114 +406,4 @@ class supervideo_view extends table_sql {
         $this->rawdata = $DB->get_recordset_sql($this->sql, $params, $this->get_page_start(), $this->get_page_size());
     }
 
-    /**
-     * Function query_db_postgresql
-     *
-     * @param $pagesize
-     * @param bool $useinitialsbar
-     *
-     * @throws dml_exception
-     */
-    private function query_db_postgresql($pagesize, $useinitialsbar = true) {
-        global $DB;
-
-        $params = ["cm_id" => $this->cmid];
-
-        $sqlwhere = $this->get_sql_where();
-        $where = $sqlwhere[0] ? "AND {$sqlwhere[0]}" : "";
-        $params = array_merge($params, $sqlwhere[1]);
-
-        $order = $this->get_sort_for_table($this->uniqueid);
-        if (!$order) {
-            $order = "sv.user_id";
-        }
-
-        if ($this->userid) {
-            $params['user_id'] = $this->userid;
-
-            $this->sql = "SELECT sv.user_id, sv.currenttime, sv.duration, sv.percent, sv.timecreated, sv.timemodified, sv.map,
-                                 u.firstname, u.lastname, u.email,
-                                 u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename
-                            FROM {supervideo_view} sv
-                            JOIN {user} u ON u.id = sv.user_id
-                           WHERE sv.cm_id   = :cm_id
-                             AND sv.user_id = :user_id
-                             AND percent    > 0
-                                 {$where}
-                        ORDER BY {$order}";
-
-            if ($pagesize != -1) {
-                $countsql = "SELECT COUNT(*)
-                               FROM (
-                                    SELECT COUNT(sv.id) AS cont
-                                     FROM {supervideo_view} sv
-                                     JOIN {user} u ON u.id = sv.user_id
-                                    WHERE sv.cm_id   = :cm_id
-                                      AND sv.user_id = :user_id
-                                      AND percent    > 0
-                                          {$where}
-                               ) AS c";
-                $total = $DB->get_field_sql($countsql, $params);
-                $this->pagesize($pagesize, $total);
-            } else {
-                $this->pageable(false);
-            }
-        } else {
-            $this->sql = "
-                    SELECT
-                        sv.user_id,
-                        sv.cm_id,
-                        MAX(sv.currenttime) AS currenttime,
-                        MAX(sv.duration) AS duration,
-                        MAX(sv.percent) AS percent,
-                        MAX(sv.timecreated) AS timecreated,
-                        u.firstname,
-                        u.lastname,
-                        u.email,
-                        (
-                            SELECT COUNT(*)
-                            FROM {supervideo_view} sv1
-                            WHERE sv1.cm_id = sv.cm_id
-                            AND sv1.user_id = sv.user_id
-                            AND sv1.percent > 0
-                        ) AS quantidade,
-                        u.firstnamephonetic,
-                        u.lastnamephonetic,
-                        u.middlename,
-                        u.alternatename
-                    FROM
-                        {supervideo_view} sv
-                    JOIN
-                        {user} u ON u.id = sv.user_id
-                    WHERE
-                        sv.cm_id = :cm_id {$where}
-                    GROUP BY
-                        sv.user_id, sv.cm_id,
-                        u.firstname, u.lastname, u.email,
-                        u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename
-                    ORDER BY
-                         {$order}";
-
-            if ($pagesize != -1) {
-                $countsql = "SELECT COUNT(*)
-                               FROM (
-                                    SELECT COUNT(sv.id) AS cont
-                                      FROM {supervideo_view} sv
-                                      JOIN {user}             u ON u.id = sv.user_id
-                                     WHERE sv.cm_id = :cm_id {$where}
-                                  GROUP BY sv.user_id
-                               ) AS c";
-                $total = $DB->get_field_sql($countsql, $params);
-                $this->pagesize($pagesize, $total);
-            } else {
-                $this->pageable(false);
-            }
-        }
-
-        if ($useinitialsbar && !$this->is_downloading()) {
-            $this->initialbars(true);
-        }
-
-        $this->rawdata = $DB->get_recordset_sql($this->sql, $params, $this->get_page_start(), $this->get_page_size());
-    }
 }

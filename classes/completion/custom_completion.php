@@ -19,6 +19,7 @@ namespace mod_supervideo\completion;
 use coding_exception;
 use core_completion\activity_custom_completion;
 use Exception;
+use mod_supervideo\analytics\supervideo_view;
 
 /**
  * Custom ompletion Class
@@ -47,8 +48,7 @@ class custom_completion extends activity_custom_completion {
             throw new coding_exception("Undefined custom completion rule '{$rule}'");
         }
 
-        $params = ["cm_id" => $this->cm->id, "user_id" => $this->userid];
-        $userentries = (int) ($DB->get_field("supervideo_view", "MAX(percent)", $params) ?? 0);
+        $userentries = supervideo_view::best_percent((int)$this->cm->id, (int)$this->userid);
         $completionpercent = (int) $DB->get_field(
             "supervideo",
             "completionpercent",

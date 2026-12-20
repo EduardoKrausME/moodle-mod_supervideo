@@ -19,6 +19,7 @@ namespace mod_supervideo;
 use advanced_testcase;
 use invalid_parameter_exception;
 use mod_supervideo\analytics\supervideo_view;
+use mod_supervideo\analytics\progress_map;
 use mod_supervideo\service\progress;
 
 /**
@@ -52,12 +53,15 @@ final class progress_batch_test extends advanced_testcase {
      *
      * @return object
      */
-    private function viewing(): object {
+    private function viewing(array $options = []): object {
+        global $CFG;
         $this->resetAfterTest();
-        $course = $this->getDataGenerator()->create_course();
+        require_once("{$CFG->libdir}/completionlib.php");
+        set_config('enablecompletion', 1);
+        $course = $this->getDataGenerator()->create_course(['enablecompletion' => 1]);
         $student = $this->getDataGenerator()->create_user();
         $this->getDataGenerator()->enrol_user($student->id, $course->id, 'student');
-        $video = $this->getDataGenerator()->create_module('supervideo', [
+        $video = $this->getDataGenerator()->create_module('supervideo', array_replace([
             'course' => $course->id,
             'name' => 'Progress batch test',
             'origem' => 'link',
@@ -65,7 +69,7 @@ final class progress_batch_test extends advanced_testcase {
             'ottflix_ia' => [],
             'grade_approval' => 0,
             'completionpercent' => 100,
-        ]);
+        ], $options));
         $cm = get_coursemodule_from_instance('supervideo', $video->id);
         $this->setUser($student);
         return supervideo_view::create($cm->id);
@@ -336,5 +340,154 @@ final class progress_batch_test extends advanced_testcase {
         $this->assertSame(15, supervideo_view::progress_interval());
         set_config('progressinterval', 900, 'supervideo');
         $this->assertSame(10, supervideo_view::progress_interval());
+    }
+
+    /**
+     * Old empty placeholders must not hide an incomplete historical map.
+     */
+    public function test_resume_legacy_attempt_behind_empty_placeholder(): void {
+        global $DB;
+        $view = $this->viewing();
+        $map = '[null,1,0,1]';
+        $DB->update_record('supervideo_view', (object)[
+            'id' => $view->id, 'duration' => 72, 'currenttime' => 72, 'percent' => 66,
+            'map' => $map, 'progressstate' => null, 'progresssecret' => null,
+        ]);
+        $placeholder = clone $view;
+        unset($placeholder->id);
+        $placeholder->progressstate = null;
+        $placeholder->progresssecret = null;
+        $placeholderid = $DB->insert_record('supervideo_view', $placeholder);
+
+        $resumed = supervideo_view::create($view->cm_id);
+        $this->assertEquals($view->id, $resumed->id);
+        $this->assertSame(1, $resumed->currenttime);
+        $this->assertSame(66, $resumed->percent);
+        $this->assertSame(['1' => 1, '3' => 1], json_decode($resumed->map, true));
+        $this->assertSame($map, $DB->get_field('supervideo_view', 'map', ['id' => $view->id]));
+        $key = supervideo_view::progress_key($view->id);
+        $this->analytics_batch($view->id, $key, 1, [], 'play');
+        $this->elapse($view->id, 1);
+        $result = $this->analytics_batch($view->id, $key, 2, [2 => 1], 'pause');
+        $this->assertSame(66, $result['percent']);
+        $this->assertCount(3, json_decode($result['map'], true));
+        $this->assertTrue($DB->record_exists('supervideo_view', ['id' => $placeholderid]));
+    }
+
+    /**
+     * Malformed historical maps remain untouched and retain their academic achievement.
+     */
+    public function test_unreadable_history_is_preserved(): void {
+        global $DB;
+        $view = $this->viewing();
+        $DB->update_record('supervideo_view', (object)[
+            'id' => $view->id, 'duration' => 72, 'currenttime' => 50,
+            'percent' => 65, 'map' => 'broken',
+        ]);
+        $next = supervideo_view::create($view->cm_id);
+        $this->assertNotEquals($view->id, $next->id);
+        $this->assertSame('broken', $DB->get_field('supervideo_view', 'map', ['id' => $view->id]));
+        $this->assertSame(65, supervideo_view::best_percent($view->cm_id, $view->user_id));
+        $this->assertSame(0, $next->percent);
+    }
+
+    /**
+     * A delayed pause from a different tab cannot overwrite the active resume position.
+     */
+    public function test_concurrent_delayed_pause_does_not_rewind_resume(): void {
+        global $DB;
+        $view = $this->viewing();
+        $first = supervideo_view::progress_key($view->id);
+        $second = supervideo_view::progress_key($view->id);
+        $this->analytics_batch($view->id, $first, 0, [], 'play');
+        $this->analytics_batch($view->id, $second, 20, [], 'play');
+        $this->elapse($view->id, 10);
+        $this->analytics_batch($view->id, $second, 30, array_fill(21, 10, 1), 'progress');
+        $this->elapse($view->id, 5);
+        $result = $this->analytics_batch($view->id, $first, 5, array_fill(1, 5, 1), 'pause');
+        $this->assertCount(15, json_decode($result['map'], true));
+        $this->assertEquals(30, $DB->get_field('supervideo_view', 'currenttime', ['id' => $view->id]));
+        $this->assertSame(30, supervideo_view::create($view->cm_id)->currenttime);
+    }
+
+    /**
+     * The same timeline can survive small duration rounding changes and malformed legacy keys.
+     */
+    public function test_legacy_map_normalization_and_duration_rounding(): void {
+        $this->assertSame([1 => 1, 3 => 1], progress_map::decode('{"0":1,"1":"1","3":true,"5":2,"73":1}', 72));
+        $this->assertNull(progress_map::decode('false', 72));
+        $this->assertSame([1 => 1], progress_map::rebase([1 => 1, 2 => 1], 72, 71));
+        $this->assertCount(71, progress_map::rebase(array_fill(1, 72, 1), 72, 71));
+        $view = $this->viewing();
+        $key = supervideo_view::progress_key($view->id);
+        $this->analytics_batch($view->id, $key, 0, [], 'play', null, 71);
+        $this->elapse($view->id, 2);
+        $result = $this->analytics_batch($view->id, $key, 2, [1 => 1, 2 => 1], 'pause', null, 72);
+        $this->assertSame(71, $result['duration']);
+        $this->assertSame([1 => 1], json_decode($result['map'], true));
+    }
+
+    /**
+     * Keep the best academic percentage on a repeat viewing and respect grade overrides.
+     */
+    public function test_grade_and_completion_preserved_across_attempts(): void {
+        global $CFG, $DB;
+        require_once("{$CFG->libdir}/completionlib.php");
+        $view = $this->viewing([
+            'grade_approval' => 1, 'completion' => COMPLETION_TRACKING_AUTOMATIC, 'completionpercent' => 50,
+        ]);
+        require_once("{$CFG->libdir}/gradelib.php");
+        $cm = get_coursemodule_from_id('supervideo', $view->cm_id);
+        $activity = $DB->get_record('supervideo', ['id' => $cm->instance], '*', MUST_EXIST);
+        $course = get_course($cm->course);
+        $key = supervideo_view::progress_key($view->id);
+        $this->analytics_batch($view->id, $key, 0, [], 'play');
+        for ($position = 10; $position <= 70; $position += 10) {
+            $this->elapse($view->id, 10);
+            $this->analytics_batch($view->id, $key, $position, array_fill(1, $position, 1), 'progress');
+        }
+        $this->elapse($view->id, 2);
+        $this->analytics_batch($view->id, $key, 72, array_fill(1, 72, 1), 'ended');
+        $item = \grade_item::fetch([
+            'courseid' => $course->id, 'itemtype' => 'mod', 'itemmodule' => 'supervideo',
+            'iteminstance' => $activity->id, 'itemnumber' => 0,
+        ]);
+        $criteria = ['itemid' => $item->id, 'userid' => $view->user_id];
+        $grade = \grade_grade::fetch($criteria);
+        $this->assertEquals(100, $grade->rawgrade);
+        $completion = new \completion_info($course);
+        $this->assertEquals(COMPLETION_COMPLETE, $completion->get_data($cm, false, $view->user_id)->completionstate);
+
+        $next = supervideo_view::create($view->cm_id);
+        $this->assertNotEquals($view->id, $next->id);
+        $grade->finalgrade = 42;
+        $grade->overridden = time();
+        $grade->update();
+        $key = supervideo_view::progress_key($next->id);
+        $this->analytics_batch($next->id, $key, 0, [], 'play');
+        $this->elapse($next->id, 2);
+        $this->analytics_batch($next->id, $key, 2, [1 => 1, 2 => 1], 'pause');
+        supervideo_update_grades($activity, $view->user_id);
+        $saved = \grade_grade::fetch($criteria);
+        $this->assertEquals(100, $saved->rawgrade);
+        $this->assertEquals(42, $saved->finalgrade);
+        $this->assertNotEmpty($saved->overridden);
+        $this->assertEquals(COMPLETION_COMPLETE, $completion->get_data($cm, false, $view->user_id)->completionstate);
+    }
+
+    /**
+     * Playback must not trigger completion when the course module is manually tracked.
+     */
+    public function test_manual_completion_is_not_changed_by_progress(): void {
+        global $CFG;
+        require_once("{$CFG->libdir}/completionlib.php");
+        $view = $this->viewing(['completion' => COMPLETION_TRACKING_MANUAL, 'completionpercent' => 0]);
+        $cm = get_coursemodule_from_id('supervideo', $view->cm_id);
+        $key = supervideo_view::progress_key($view->id);
+        $this->analytics_batch($view->id, $key, 0, [], 'play');
+        $this->elapse($view->id, 2);
+        $this->analytics_batch($view->id, $key, 2, [1 => 1, 2 => 1], 'pause');
+        $completion = new \completion_info(get_course($cm->course));
+        $this->assertEquals(COMPLETION_INCOMPLETE, $completion->get_data($cm, false, $view->user_id)->completionstate);
     }
 }

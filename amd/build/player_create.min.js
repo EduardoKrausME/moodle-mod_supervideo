@@ -1083,14 +1083,20 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
         _internal_config: null,
         _internal_map_created: false,
 
-        configure_progress: function(key, interval, map) {
+        configure_progress: function(key, interval, map, duration = 0, percent = null) {
             if (player_create._internal_tracker) {
                 player_create._internal_tracker.close();
             }
             player_create._internal_tracker = null;
             player_create._internal_map_created = false;
             $("#map-visualization .map, #map-visualization .clique").empty();
-            player_create._internal_config = {key: key, interval: interval, map: JSON.parse(map || "{}")};
+            let savedMap = {};
+            try {
+                savedMap = JSON.parse(map || "{}");
+            } catch (error) {
+                // Old malformed maps are not evidence of watched segments.
+            }
+            player_create._internal_config = {key, interval, map: savedMap, duration, percent};
             if (!player_create._internal_pagehide) {
                 player_create._internal_pagehide = event => {
                     if (player_create._internal_tracker) {
@@ -1116,6 +1122,8 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                     key: config.key,
                     interval: config.interval,
                     map: config.map,
+                    duration: config.duration,
+                    percent: config.percent,
                     viewid: player_create._internal_view_id,
                     send: payload => Ajax.call([{methodname: "mod_supervideo_progress_save", args: payload}])[0],
                     change: (map, percent, time, total) => {
@@ -1123,12 +1131,8 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                             player_create._internal_showprogress(map, percent, time, total);
                         }
                     },
-                    confirm: (result, payload) => {
+                    confirm: () => {
                         errorNotified = false;
-                        if (player_create._internal_config === config && (payload.event === "pause" || payload.event === "ended")) {
-                            player_create._internal_showprogress(JSON.parse(result.map), result.percent,
-                                payload.currenttime, payload.duration);
-                        }
                     },
                     error: error => {
                         if (!errorNotified && player_create._internal_config === config) {
@@ -1166,7 +1170,9 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
         },
 
         _internal_showprogress: function(map, percent, currenttime, duration) {
-            if (!player_create._internal_map_created) {
+            if (!player_create._internal_map_created || player_create._internal_map_duration !== duration) {
+                $("#map-visualization .map, #map-visualization .clique").empty();
+                player_create._internal_map_duration = duration;
                 player_create._internal_map_created = true;
                 player_create._internal_progress_create(duration);
             }

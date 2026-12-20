@@ -81,7 +81,7 @@ function currentSite() {
 function decodeMap(encoded) {
     try {
         var parsed = JSON.parse(atob(encoded || ''));
-        return Array.isArray(parsed) ? parsed : Object.assign([], parsed || {});
+        return parsed && typeof parsed === "object" ? parsed : {};
     } catch (e) {
         return [];
     }
@@ -942,16 +942,14 @@ this.supervideoPlaybackLoaded = function(result) {
         key: result.config.progresskey,
         interval: result.config.progressinterval,
         map: decodeMap(result.config.datamap),
+        duration: result.config.duration,
+        percent: result.config.percent,
         send: payload => currentSite().then(site => site.write("mod_supervideo_progress_save_mobile", payload)),
         change: (map, percent) => { if (that.supervideoData === result) { that.supervideoPercent = percent; } },
-        confirm: (response, payload) => {
-            if (that.supervideoData === result && (payload.event === "pause" || payload.event === "ended")) {
-                that.supervideoPercent = response.percent;
-            }
-        },
         error: error => console.warn("mod_supervideo progress could not be saved", error)
     });
-    this.supervideoPercent = null;
+    this.supervideoPercent = Number(result.config.duration) > 0 && result.content.type !== "drive" && !result.content.ishls ?
+        Number(result.config.percent) || 0 : null;
     this.supervideoYoutubeError = "";
     this.supervideoYoutubeBrowser = false;
     this.supervideoYoutubeRetry = false;

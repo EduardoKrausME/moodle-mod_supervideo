@@ -55,14 +55,15 @@ class supervideo_view {
     }
 
     /**
-     * Lock writes to one authenticated viewing record.
+     * Serialize creation, progress and academic writes for one user and activity.
      *
-     * @param string $resource Viewing record or activity/user creation resource.
+     * @param int $cmid Course module.
+     * @param int $userid User.
      * @return \core\lock\lock
      */
-    private static function lock(string $resource) {
+    public static function lock(int $cmid, int $userid) {
         $factory = \core\lock\lock_config::get_lock_factory('mod_supervideo_progress');
-        $lock = $factory->get_lock($resource, 10);
+        $lock = $factory->get_lock("activity:{$cmid}:{$userid}", 10);
         if (!$lock) {
             throw new moodle_exception('locktimeout', 'error');
         }
@@ -127,13 +128,15 @@ class supervideo_view {
         if (!$viewid) {
             return '';
         }
-        $lock = self::lock((string)$viewid);
+        $identity = $DB->get_record('supervideo_view', ['id' => $viewid, 'user_id' => $USER->id], 'cm_id', MUST_EXIST);
+        $lock = self::lock((int)$identity->cm_id, (int)$USER->id);
         try {
-            $view = $DB->get_record('supervideo_view', ['id' => $viewid, 'user_id' => $USER->id], '*', MUST_EXIST);
+            $view = $DB->get_record('supervideo_view',
+                ['id' => $viewid, 'user_id' => $USER->id, 'cm_id' => $identity->cm_id], '*', MUST_EXIST);
             require_capability('mod/supervideo:view', \context_module::instance($view->cm_id));
             $source = self::source_hash((int)$view->cm_id);
             $state = self::state($view);
-            if (!empty($state['source']) && !hash_equals($state['source'], $source)) {
+            if (!empty($state['source']) && !hash_equals((string)$state['source'], $source)) {
                 throw new \invalid_parameter_exception('The video source has changed. Reload the activity.');
             }
             $now = (int)round(microtime(true) * 1000);
@@ -221,18 +224,36 @@ class supervideo_view {
         global $USER, $DB;
 
         // Two tabs loading together must not create separate incomplete records and separate time budgets.
-        $lock = self::lock("create:{$cmid}:{$USER->id}");
+        $lock = self::lock((int)$cmid, (int)$USER->id);
         try {
             $source = self::source_hash((int)$cmid);
             $records = $DB->get_records('supervideo_view', ['cm_id' => $cmid, 'user_id' => $USER->id], 'id DESC',
                 '*', 0, 1);
             $supervideoview = reset($records);
-            if ($supervideoview && $supervideoview->percent < 100) {
+            // Old releases created a new empty row when the previous attempt reached the end.
+            // Recover the newest substantive attempt behind those unused legacy placeholders,
+            // without merging independent attempts or modifying any historical row.
+            if ($supervideoview && (int)$supervideoview->duration === 0 && (int)$supervideoview->percent === 0 &&
+                    empty($supervideoview->progresssecret) && empty(self::state($supervideoview)) &&
+                    progress_map::decode($supervideoview->map, 0) === []) {
+                $older = $DB->get_records_select('supervideo_view',
+                    'cm_id = :cmid AND user_id = :userid AND id < :viewid AND (duration > 0 OR percent > 0)',
+                    ['cmid' => $cmid, 'userid' => $USER->id, 'viewid' => $supervideoview->id], 'id DESC', '*', 0, 1);
+                if ($older) {
+                    $supervideoview = reset($older);
+                }
+            }
+            if ($supervideoview && progress_map::clamp_percent($supervideoview->percent) < 100) {
                 $state = self::state($supervideoview);
-                if (empty($state['source']) || hash_equals($state['source'], $source)) {
-                    if ($supervideoview->duration > 0 && $supervideoview->currenttime >= $supervideoview->duration - 1) {
-                        $supervideoview->currenttime = 0;
-                    }
+                $duration = (int)$supervideoview->duration;
+                $map = progress_map::decode($supervideoview->map, $duration);
+                // Unreadable maps or evidence without a timeline remain intact as history.
+                if ($map !== null && $duration >= 0 && $duration <= self::MAX_PROGRESS_DURATION &&
+                        ($duration > 0 || (!$map && !(int)$supervideoview->percent)) &&
+                        (empty($state['source']) || hash_equals((string)$state['source'], $source))) {
+                    $supervideoview->map = progress_map::encode($map);
+                    $supervideoview->percent = progress_map::clamp_percent($supervideoview->percent);
+                    $supervideoview->currenttime = progress_map::resume((int)$supervideoview->currenttime, $duration, $map);
                     return $supervideoview;
                 }
             }
@@ -266,13 +287,42 @@ class supervideo_view {
             "timemodified" => time(),
         ];
 
-        try {
-            $supervideoview->id = $DB->insert_record("supervideo_view", $supervideoview);
-        } catch (dml_exception $e) {
-            return (object)['id' => 0];
-        }
+        $supervideoview->id = $DB->insert_record("supervideo_view", $supervideoview);
 
         return $supervideoview;
+    }
+
+    /**
+     * Highest recorded academic progress across attempts, including pre-batching history.
+     *
+     * @param int $cmid Course module.
+     * @param int $userid User.
+     * @return int
+     */
+    public static function best_percent(int $cmid, int $userid): int {
+        global $DB;
+        return progress_map::clamp_percent($DB->get_field_sql(
+            "SELECT MAX(percent) FROM {supervideo_view} WHERE cm_id = :cmid AND user_id = :userid",
+            ['cmid' => $cmid, 'userid' => $userid]
+        ));
+    }
+
+    /**
+     * Return the canonical acknowledged map, never candidate or arbitrary legacy keys.
+     *
+     * @param object $view Stored viewing.
+     * @return array
+     */
+    private static function acknowledgement(object $view): array {
+        $duration = (int)$view->duration;
+        $map = progress_map::decode($view->map, $duration) ?? [];
+        return [
+            'success' => true,
+            'exec' => 'OK',
+            'map' => progress_map::encode($map),
+            'percent' => progress_map::clamp_percent($view->percent),
+            'duration' => $duration,
+        ];
     }
 
     /**
@@ -314,14 +364,16 @@ class supervideo_view {
             throw new \invalid_parameter_exception('Invalid progress batch sequence.');
         }
 
-        $lock = self::lock((string)$viewid);
+        $identity = $DB->get_record('supervideo_view', ['id' => $viewid, 'user_id' => $USER->id], 'cm_id', MUST_EXIST);
+        $lock = self::lock((int)$identity->cm_id, (int)$USER->id);
         try {
-            $view = $DB->get_record('supervideo_view', ['id' => $viewid, 'user_id' => $USER->id], '*', MUST_EXIST);
+            $view = $DB->get_record('supervideo_view',
+                ['id' => $viewid, 'user_id' => $USER->id, 'cm_id' => $identity->cm_id], '*', MUST_EXIST);
             $state = self::state($view);
             $source = self::source_hash((int)$view->cm_id);
             $now = (int)round(microtime(true) * 1000);
             $sessions = $state['sessions'] ?? [];
-            if (empty($view->progresssecret) || empty($state['source']) || !hash_equals($state['source'], $source) ||
+            if (empty($view->progresssecret) || empty($state['source']) || !hash_equals((string)$state['source'], $source) ||
                     !hash_equals(self::key($view, $sessionid, $source), $key) ||
                     !isset($sessions[$sessionid]) || (int)$sessions[$sessionid]['expires'] <= $now) {
                 throw new \invalid_parameter_exception('Invalid or expired progress key. Reload the activity.');
@@ -329,18 +381,27 @@ class supervideo_view {
             $session = $sessions[$sessionid];
             // A high-water mark per server-issued session rejects any replay, even after thousands of batches.
             if ($sequence <= (int)$session['sequence']) {
-                return ['success' => true, 'exec' => 'OK', 'map' => $view->map, 'percent' => (int)$view->percent];
+                return self::acknowledgement($view);
             }
 
             // Stable duration preserves the meaning of stored segment indices. A new source gets a new view.
             if ($view->duration > 0 && abs($duration - (int)$view->duration) > 1) {
                 throw new \invalid_parameter_exception('The reported video duration has changed.');
             }
+            $reported = $duration;
             $duration = (int)$view->duration ?: $duration;
+            if ($duration !== $reported) {
+                $incomingmap = progress_map::rebase($incomingmap, $reported, $duration);
+                $currenttime = (int)floor($currenttime * (float)$duration / $reported);
+            } else {
+                $incomingmap = progress_map::normalize($incomingmap, $duration);
+            }
             $currenttime = min($currenttime, $duration);
-            $length = min(100, $duration);
-            $stored = json_decode($view->map ?? '{}', true);
-            $map = is_array($stored) ? $stored : [];
+            $length = progress_map::length($duration);
+            $map = progress_map::decode($view->map, (int)$view->duration);
+            if ($map === null || ((int)$view->duration < 1 && ($map || (int)$view->percent > 0))) {
+                throw new \invalid_parameter_exception('The historical progress has no usable timeline. Reopen the activity.');
+            }
             $rate = min(self::maximum_rate(), $rate);
             // A server clock adjustment must not allow an interval to earn credit twice.
             $last = (int)($state['clock'] ?? $now);
@@ -386,6 +447,17 @@ class supervideo_view {
                 }
             }
             // A progress or ended request cannot start a session. It must first send play.
+            $resumeowner = $state['resumeowner'] ?? null;
+            if ($event === 'play') {
+                $resumeowner = $sessionid;
+            } else if ($playing && $event === 'progress' && $resumeowner !== $sessionid) {
+                $owner = $sessions[$resumeowner] ?? null;
+                if (!$owner || empty($owner['playing']) || (int)$owner['lastseen'] + $window <= $now) {
+                    $resumeowner = $sessionid;
+                }
+            } else if ($resumeowner === null && $playing) {
+                $resumeowner = $sessionid;
+            }
             $session['playing'] = $event === 'play' || ($event === 'progress' && $playing);
             $session['rate'] = $rate;
             $session['lastseen'] = $now;
@@ -407,9 +479,11 @@ class supervideo_view {
             // Unstarted sessions cannot establish or change the canonical duration/position.
             if ($event === 'play' || $playing) {
                 $view->duration = $duration;
-                $view->currenttime = $currenttime;
-                $view->map = json_encode($map);
-                $view->percent = max((int)$view->percent, self::calculate_percent_from_map($view->map, $duration));
+                if ($resumeowner === $sessionid) {
+                    $view->currenttime = $currenttime;
+                }
+                $view->map = progress_map::encode($map);
+                $view->percent = max(progress_map::clamp_percent($view->percent), progress_map::percent($map, $duration));
                 $view->timemodified = time();
             }
             $view->progressstate = json_encode([
@@ -418,6 +492,7 @@ class supervideo_view {
                 'credit' => max(0, $credit),
                 'tolerance' => !empty($state['tolerance']),
                 'sessions' => $sessions,
+                'resumeowner' => $resumeowner,
             ]);
             // Persist the sequence and resulting grade in the same delegated transaction.
             $transaction = $DB->start_delegated_transaction();
@@ -425,49 +500,16 @@ class supervideo_view {
                 $DB->update_record('supervideo_view', $view);
                 if ($event === 'play' || $playing) {
                     require_once("{$CFG->dirroot}/mod/supervideo/classes/grade/grades_util.php");
-                    grades_util::update($view->cm_id, $view->percent);
+                    grades_util::update($view->cm_id);
                 }
                 $transaction->allow_commit();
             } catch (\Throwable $exception) {
                 $transaction->rollback($exception);
             }
-            return ['success' => true, 'exec' => 'OK', 'map' => $view->map, 'percent' => (int)$view->percent];
+            return self::acknowledgement($view);
         } finally {
             $lock->release();
         }
     }
 
-    /**
-     * Calculate the watched percentage using the saved view map.
-     *
-     * @param string $map
-     * @param int $duration
-     *
-     * @return int
-     */
-    private static function calculate_percent_from_map($map, $duration) {
-        $duration = (int)$duration;
-        if ($duration <= 0) {
-            return 0;
-        }
-
-        $viewmap = json_decode($map, true);
-        if (!is_array($viewmap)) {
-            return 0;
-        }
-
-        $progresslength = $duration <= 100 ? $duration : 100;
-        if ($progresslength <= 0) {
-            return 0;
-        }
-
-        $watched = 0;
-        for ($i = 1; $i <= $progresslength; $i++) {
-            if (!empty($viewmap[$i])) {
-                $watched++;
-            }
-        }
-
-        return min(100, (int)floor($watched / $progresslength * 100));
-    }
 }

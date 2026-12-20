@@ -24,6 +24,8 @@
 
 use mod_supervideo\event\course_module_viewed;
 use mod_supervideo\grade\grades_util;
+use mod_supervideo\analytics\supervideo_view as viewing_progress;
+use mod_supervideo\analytics\progress_map;
 
 /**
  * Supervideo_supports function.
@@ -80,7 +82,10 @@ function supervideo_update_grades($supervideo, $userid = 0, $nullifnone = true) 
 
     if ($supervideo->grade_approval) {
         if ($grades = supervideo_get_user_grades($supervideo, $userid)) {
-            grades_util::grade_item_update($supervideo, $grades);
+            $cm = get_coursemodule_from_instance("supervideo", $supervideo->id, 0, false, MUST_EXIST);
+            foreach ($grades as $grade) {
+                grades_util::sync_user_grade($supervideo, (int)$cm->id, (int)$grade->userid);
+            }
         }
     }
 }
@@ -127,7 +132,11 @@ function supervideo_get_user_grades($supervideo, $userid = 0) {
               FROM {supervideo_view}
              WHERE cm_id = :cm_id {$extrawhere}
              GROUP BY user_id";
-    return $DB->get_records_sql($sql, $params);
+    $grades = $DB->get_records_sql($sql, $params);
+    foreach ($grades as $grade) {
+        $grade->rawgrade = progress_map::clamp_percent($grade->rawgrade);
+    }
+    return $grades;
 }
 
 /**
@@ -339,14 +348,14 @@ function supervideo_user_outline($course, $user, $mod, $supervideo) {
 function supervideo_user_complete($course, $user, $mod, $supervideo) {
     global $DB;
 
-    $sql = "SELECT sv.user_id, sv.currenttime, sv.duration, sv.percent, sv.timecreated, sv.timemodified, sv.map,
+    $sql = "SELECT sv.id, sv.user_id, sv.currenttime, sv.duration, sv.percent, sv.timecreated, sv.timemodified, sv.map,
                    u.firstname, u.lastname, u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename, u.email
               FROM {supervideo_view} sv
               JOIN {user} u ON u.id = sv.user_id
              WHERE sv.cm_id   = :cm_id
                AND sv.user_id = :user_id
                AND percent    > 0
-          ORDER BY sv.timecreated ASC";
+          ORDER BY sv.timecreated ASC, sv.id ASC";
     $param = ["cm_id" => $mod->id, "user_id" => $user->id];
     if ($registros = $DB->get_records_sql($sql, $param)) {
         echo "<table><tr>";
@@ -621,10 +630,9 @@ function mod_supervideo_get_completion_active_rule_descriptions($cm) {
         return [];
     }
 
-    $descriptions = [];
-    $completionpercent = $cm->customdata["customcompletionrules"]["completionpercent"] ?? 0;
-    $descriptions[] = "Requer {$completionpercent} %";
-    return $descriptions;
+    $completionpercent = (int)($cm->customdata["customcompletionrules"]["completionpercent"] ?? 0);
+    return $completionpercent > 0 ?
+        [get_string('completiondetail:completionpercent', 'mod_supervideo', $completionpercent)] : [];
 }
 
 /**
@@ -641,7 +649,7 @@ function supervideo_update_completion_state($data, $course, $cm) {
 
     $completion = new completion_info($course);
 
-    if (!empty($data->completionpercent) && $completion->is_enabled($cm)) {
+    if (!empty($data->completionpercent) && $completion->is_enabled($cm) == COMPLETION_TRACKING_AUTOMATIC) {
         $userpercent = supervideo_get_user_percent($cm->id, $USER->id);
 
         if ($userpercent >= (int)$data->completionpercent) {
@@ -667,15 +675,10 @@ function supervideo_update_completion_state($data, $course, $cm) {
  * @throws Exception
  */
 function supervideo_get_completion_state($course, $cm, $userid, $type) {
-    global $DB, $PAGE;
+    global $DB;
 
     $result = $type;
-
-    if (isset($PAGE->cm->id) && $PAGE->cm->id == $cm->id) {
-        $data = $PAGE->activityrecord;
-    } else {
-        $data = $DB->get_record("supervideo", ["id" => $cm->instance], "*", MUST_EXIST);
-    }
+    $data = $DB->get_record("supervideo", ["id" => $cm->instance], "id, completionpercent", MUST_EXIST);
 
     if (!empty($data->completionpercent)) {
         $userpercent = supervideo_get_user_percent($cm->id, $userid);
@@ -785,20 +788,7 @@ function supervideo_get_area_files($contextid) {
  * @throws dml_exception
  */
 function supervideo_get_user_percent($cmid, $userid) {
-    global $DB;
-
-    $percent = $DB->get_field_sql(
-        "SELECT MAX(percent)
-           FROM {supervideo_view}
-          WHERE cm_id = :cm_id
-            AND user_id = :user_id",
-        [
-            "cm_id" => $cmid,
-            "user_id" => $userid,
-        ]
-    );
-
-    return (int)($percent ?? 0);
+    return viewing_progress::best_percent((int)$cmid, (int)$userid);
 }
 
 /**

@@ -138,6 +138,8 @@ class view {
             supervideo_view::progress_key((int)$this->supervideoview->id),
             supervideo_view::progress_interval(),
             (string)($this->supervideoview->map ?? '{}'),
+            (int)$this->supervideoview->duration,
+            (int)$this->supervideoview->percent,
         ]);
         $manager = new player_manager(
             $this->cm,

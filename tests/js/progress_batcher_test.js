@@ -27,12 +27,13 @@ const vm = require("node:vm");
 const {webcrypto} = require("node:crypto");
 const source = fs.readFileSync(path.join(__dirname, "../../amd/src/progress_batcher.js"), "utf8");
 
-function setup(interval = 10, rejectFirst = false, issuedKey = "a".repeat(88)) {
+function setup(interval = 10, rejectFirst = false, issuedKey = "a".repeat(88), options = {}) {
     let now = 0;
     let id = 0;
     const timers = new Map();
     const writes = [];
     const map = {};
+    const changes = [];
     let api;
     const context = {
         define: (_, factory) => { api = factory(); },
@@ -43,12 +44,16 @@ function setup(interval = 10, rejectFirst = false, issuedKey = "a".repeat(88)) {
     };
     vm.runInNewContext(source, context);
     const tracker = api.create({
-        key: issuedKey, viewid: 8, interval,
+        key: issuedKey, viewid: 8, interval, ...options.config,
+        change: (map, percent, time, duration) => changes.push({map: JSON.parse(JSON.stringify(map)), percent, time, duration}),
         send: async payload => {
             writes.push(payload);
             if ((rejectFirst === true && writes.length === 1) ||
                     (typeof rejectFirst === "function" && rejectFirst(payload, writes.length))) {
                 throw new Error("Temporary failure");
+            }
+            if (options.response) {
+                return options.response(payload, writes.length);
             }
             Object.assign(map, JSON.parse(payload.map));
             return {success: true, map: JSON.stringify(map), percent: payload.percent};
@@ -65,7 +70,7 @@ function setup(interval = 10, rejectFirst = false, issuedKey = "a".repeat(88)) {
         }
         await settle();
     }
-    return {tracker, writes, map, advance, settle};
+    return {tracker, writes, map, changes, advance, settle};
 }
 
 for (const duration of [72, 80, 100, 101, 600]) {
@@ -212,4 +217,67 @@ test("BFCache suspension keeps a session usable when the page is restored", asyn
     await s.settle();
     assert.equal(s.writes.at(-1).event, "play");
     assert.equal(s.writes.at(-1).batchid.slice(24), "00000003");
+});
+
+test("only confirmed coverage is displayed, without dropping unacknowledged candidate segments", async() => {
+    const s = setup(5, false, undefined, {response: (payload, count) => ({
+        success: true, duration: 10, percent: count < 2 ? 0 : 10, map: count < 2 ? "{}" : '{"1":1}'
+    })});
+    s.tracker.observe(0, 10, "play");
+    await s.settle();
+    await s.advance(1000);
+    s.tracker.observe(1, 10);
+    await s.advance(1000);
+    s.tracker.observe(2, 10);
+    assert.equal(s.changes.at(-1).percent, 0);
+    assert.deepEqual(s.changes.at(-1).map, {});
+    s.tracker.observe(2, 10, "pause");
+    await s.settle();
+    assert.deepEqual(s.changes.at(-1).map, {"1": 1});
+    assert.equal(s.changes.at(-1).percent, 10);
+    s.tracker.observe(2, 10, "play");
+    await s.settle();
+    assert.equal(JSON.parse(s.writes.at(-1).map)[2], 1);
+    s.tracker.close();
+});
+
+test("legacy sparse arrays preserve the stored percent but do not invent watched segments", async() => {
+    const s = setup(5, false, undefined, {config: {
+        map: {0: 1, 1: true, 2: "1", 3: 0, 5: "false", 73: 1, "-1": 1, "01": 1},
+        duration: 72, percent: 66
+    }});
+    s.tracker.observe(20, 72, "play");
+    assert.equal(s.changes.at(-1).percent, 66);
+    assert.deepEqual(s.changes.at(-1).map, {"1": 1, "2": 1});
+    await s.settle();
+    assert.deepEqual(JSON.parse(s.writes[0].map), {"1": 1, "2": 1});
+    s.tracker.close();
+});
+
+test("provider rounding preserves pinned duration rather than changing the map denominator", async() => {
+    const s = setup(5, false, undefined, {config: {duration: 72, percent: 0}});
+    s.tracker.observe(0, 71, "play");
+    await s.settle();
+    await s.advance(1000);
+    s.tracker.observe(1, 71, "pause");
+    await s.settle();
+    assert.equal(s.writes.at(-1).duration, 72);
+    assert.equal(JSON.parse(s.writes.at(-1).map)[1], 1);
+    s.tracker.observe(12, 20, "play");
+    await s.settle();
+    assert.equal(s.writes.length, 2);
+});
+
+test("acknowledged duration from another tab rebases pending segments conservatively", async() => {
+    const s = setup(5, false, undefined, {response: (payload, count) => ({
+        success: true, duration: 71, percent: 0, map: "{}"
+    })});
+    s.tracker.observe(0, 72, "play");
+    s.tracker.observe(1, 72, "progress", 1, 1000);
+    await s.settle();
+    assert.equal(s.changes.at(-1).duration, 71);
+    s.tracker.observe(1, 72, "pause", 1, 1000);
+    await s.settle();
+    assert.equal(s.writes.at(-1).duration, 71);
+    assert.deepEqual(JSON.parse(s.writes.at(-1).map), {});
 });
