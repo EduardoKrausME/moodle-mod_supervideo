@@ -150,9 +150,7 @@ test("access denied does not retry network requests", () => {
 
 test("native VOD with an ended playlist enables finite progress", async() => {
     const s = setup(true, "#EXTM3U\n#EXTINF:120,\nsegment.ts\n#EXT-X-ENDLIST\n");
-    for (let index = 0; index < 5; index++) {
-        await Promise.resolve();
-    }
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(s.controller.validPosition(15, 120), true);
     assert.equal(s.media.currentTime, 12);
     s.controller.stop();

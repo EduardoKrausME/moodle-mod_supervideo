@@ -356,6 +356,18 @@ function xmldb_supervideo_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026112404, "supervideo");
     }
 
+    if ($oldversion < 2026122000) {
+        $table = new xmldb_table("supervideo_view");
+        $secret = new xmldb_field("progresssecret", XMLDB_TYPE_CHAR, "64", null, null, null, null, "timemodified");
+        $state = new xmldb_field("progressstate", XMLDB_TYPE_TEXT, null, null, null, null, null, "progresssecret");
+        foreach ([$secret, $state] as $field) {
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+        upgrade_mod_savepoint(true, 2026122000, "supervideo");
+    }
+
     return true;
 }
 

@@ -61,6 +61,8 @@ final class provider_test extends advanced_testcase {
             "map",
             "timecreated",
             "timemodified",
+            "progresssecret",
+            "progressstate",
         ];
         $this->assertEqualsCanonicalizing($localfields, array_keys($items["supervideo_view"]->get_privacy_fields()));
 

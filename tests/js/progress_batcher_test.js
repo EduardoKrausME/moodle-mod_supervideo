@@ -1,0 +1,144 @@
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+/**
+ * Batch progress regression coverage.
+ * @package mod_supervideo
+ * @copyright 2026 Eduardo Kraus
+ * @license http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const {webcrypto} = require("node:crypto");
+const source = fs.readFileSync(path.join(__dirname, "../../amd/src/progress_batcher.js"), "utf8");
+
+function setup(interval = 10, rejectFirst = false) {
+    let now = 0;
+    let id = 0;
+    const timers = new Map();
+    const writes = [];
+    const map = {};
+    let api;
+    const context = {
+        define: (_, factory) => { api = factory(); },
+        Date: {now: () => now},
+        crypto: webcrypto,
+        setTimeout: (fn, ms) => { timers.set(++id, {fn, at: now + ms}); return id; },
+        clearTimeout: key => timers.delete(key)
+    };
+    vm.runInNewContext(source, context);
+    const tracker = api.create({
+        key: "a".repeat(64), viewid: 8, interval,
+        send: async payload => {
+            writes.push(payload);
+            if (rejectFirst && writes.length === 1) {
+                throw new Error("Temporary failure");
+            }
+            Object.assign(map, JSON.parse(payload.map));
+            return {success: true, map: JSON.stringify(map), percent: payload.percent};
+        }
+    });
+    async function settle() { await new Promise(resolve => setImmediate(resolve)); }
+    async function advance(ms) {
+        now += ms;
+        for (const [key, value] of [...timers]) {
+            if (value.at <= now) {
+                timers.delete(key);
+                value.fn();
+            }
+        }
+        await settle();
+    }
+    return {tracker, writes, map, advance, settle};
+}
+
+for (const duration of [72, 80, 100, 101, 600]) {
+    test("full viewing records every segment of a " + duration + " second video", async() => {
+        const s = setup();
+        s.tracker.observe(0, duration, "play");
+        await s.settle();
+        for (let t = .75; t < duration; t += .75) {
+            await s.advance(750);
+            s.tracker.observe(t, duration);
+        }
+        await s.advance(750);
+        s.tracker.observe(duration, duration, "ended");
+        await s.settle();
+        assert.equal(Object.keys(s.map).length, Math.min(duration, 100));
+        assert.equal(s.writes.at(-1).percent, 100);
+        assert.equal(s.writes.at(-1).event, "ended");
+        assert.ok(s.writes.length < duration / 2);
+        assert.equal(s.writes[0].event, "play");
+        assert.ok(s.writes.every(p => p.key === "a".repeat(64) && /^[a-f0-9]{32}$/.test(p.batchid)));
+        assert.equal(new Set(s.writes.map(p => p.batchid)).size, s.writes.length);
+    });
+}
+
+test("seeking leaves the jumped interval unmarked and pause/play flush immediately", async() => {
+    const s = setup(15);
+    s.tracker.observe(0, 80, "play");
+    await s.settle();
+    for (let t = 1; t <= 10; t++) {
+        await s.advance(1000);
+        s.tracker.observe(t, 80);
+    }
+    s.tracker.discontinuity(40);
+    for (let t = 41; t <= 50; t++) {
+        await s.advance(1000);
+        s.tracker.observe(t, 80);
+    }
+    s.tracker.observe(50, 80, "pause");
+    await s.settle();
+    assert.equal(s.writes.at(-1).event, "pause");
+    assert.equal(Object.keys(s.map).length, 20);
+    assert.equal(s.map[11], undefined);
+    assert.equal(s.map[40], undefined);
+    assert.equal(s.map[41], 1);
+    s.tracker.observe(50, 80, "play");
+    await s.settle();
+    assert.equal(s.writes.at(-1).event, "play");
+    s.tracker.close();
+});
+
+test("allowed 2x playback collects all segments", async() => {
+    const s = setup();
+    s.tracker.observe(0, 72, "play", 2);
+    await s.settle();
+    for (let t = 2; t <= 72; t += 2) {
+        await s.advance(1000);
+        s.tracker.observe(t, 72, t === 72 ? "ended" : "progress", 2);
+    }
+    await s.settle();
+    assert.equal(s.writes.at(-1).percent, 100);
+});
+
+test("retry reuses the exact batch id and preserves subsequent observations", async() => {
+    const s = setup(5, true);
+    s.tracker.observe(0, 10, "play");
+    await s.settle();
+    for (let time = 1; time <= 5; time++) {
+        await s.advance(1000);
+        s.tracker.observe(time, 10);
+    }
+    await s.settle();
+    assert.equal(s.writes[0].batchid, s.writes[1].batchid);
+    s.tracker.observe(5, 10, "pause");
+    await s.settle();
+    assert.equal(s.writes.at(-1).event, "pause");
+    assert.equal(Object.keys(s.map).length, 5);
+});

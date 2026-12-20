@@ -85,18 +85,25 @@ function setup(api = true) {
         setInterval: (callback, delay) => schedule(callback, delay, true),
         clearInterval: key => timers.delete(key),
         atob,
+        crypto: require("node:crypto").webcrypto,
         console,
         CONTENT_OTHERDATA: {cmid: 42},
         CoreSitesProvider: {
             getCurrentSiteId: () => "site",
-            getSite: async() => ({write: async(name, payload) => writes.push({name, payload})})
+            getSite: async() => ({write: async(name, payload) => {
+                writes.push({name, payload});
+                return {success: true, map: payload.map, percent: payload.percent};
+            }})
         }
     };
     vm.createContext(context);
+    context.define = (dependencies, factory) => { context.supervideoProgress = factory(); };
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "../../amd/src/progress_batcher.js"), "utf8"), context);
     vm.runInContext(source, context);
     context.supervideoPlaybackLoaded({
         content: {type: "youtube", providerid: "M7lc1UVf-VE"},
-        config: {viewid: 8, currenttime: 10, showcontrols: 1, autoplay: 0, datamap: ""}
+        config: {viewid: 8, currenttime: 10, showcontrols: 1, autoplay: 0, datamap: "",
+            progresskey: "a".repeat(64), progressinterval: 5}
     });
     run(0);
     return {context, timers, players, writes, scripts, run, yt};
@@ -109,7 +116,7 @@ test("153 offers Moodle browser fallback without granting progress", async() => 
     assert.equal(s.context.supervideoYoutubeBrowser, true);
     assert.equal(s.players[0].destroyed, true);
     s.players[0].events.onStateChange({data: 0});
-    await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(s.writes.length, 0);
     assert.equal(s.timers.size, 0);
 });
@@ -131,10 +138,13 @@ test("observed progress is flushed before failure and retry resumes once", async
     p.events.onStateChange({data: 1});
     s.run(1000);
     p.events.onError({data: 153});
-    await Promise.resolve();
-    assert.equal(s.writes.length, 1);
-    assert.equal(s.writes[0].payload.view_id, 8);
-    assert.equal(s.writes[0].payload.currenttime, 20);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(s.writes.length, 2);
+    assert.equal(s.writes[0].payload.event, "play");
+    assert.equal(s.writes[1].payload.event, "pause");
+    assert.equal(s.writes[1].payload.view_id, 8);
+    assert.equal(s.writes[1].payload.currenttime, 20);
+    assert.equal(s.writes[1].payload.key, "a".repeat(64));
     s.context.supervideoRetryYoutube();
     s.context.supervideoRetryYoutube();
     assert.equal(s.players.length, 2);
@@ -176,12 +186,12 @@ test("normal playback saves progress and stops timers on navigation", async() =>
     p.events.onReady();
     p.events.onStateChange({data: 1});
     s.run(1000);
-    s.run(1200);
-    await Promise.resolve();
+    s.run(5000);
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(s.writes[0].name, "mod_supervideo_progress_save_mobile");
     p.time = 30;
     p.events.onStateChange({data: 2});
-    await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(s.writes.at(-1).payload.currenttime, 30);
     s.context.ionViewWillLeave();
     assert.equal(s.timers.size, 0);

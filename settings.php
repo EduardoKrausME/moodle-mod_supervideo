@@ -39,6 +39,15 @@ if ($ADMIN->fulltree) {
         1);
     $settings->add($setting);
 
+    $options = [];
+    foreach (\mod_supervideo\analytics\supervideo_view::PROGRESS_INTERVALS as $seconds) {
+        $options[$seconds] = get_string("progressinterval_seconds", "mod_supervideo", $seconds);
+    }
+    $settings->add(new admin_setting_configselect("supervideo/progressinterval",
+        get_string("progressinterval", "mod_supervideo"),
+        get_string("progressinterval_desc", "mod_supervideo"),
+        \mod_supervideo\analytics\supervideo_view::DEFAULT_PROGRESS_INTERVAL, $options));
+
     $options = [
         "play" => get_string("controls_play", "mod_supervideo"),
         "pause" => get_string("controls_pause", "mod_supervideo"),

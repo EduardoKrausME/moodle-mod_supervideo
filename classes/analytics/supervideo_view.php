@@ -33,6 +33,80 @@ use moodle_exception;
  * Supervideo View implementation for mod_supervideo.
  */
 class supervideo_view {
+    /** @var int Default batch interval in seconds. */
+    const DEFAULT_PROGRESS_INTERVAL = 10;
+    /** @var int[] Admin-selectable batch intervals, in seconds. */
+    const PROGRESS_INTERVALS = [5, 10, 15, 20, 30, 60];
+
+    /**
+     * Return the configured batch interval.
+     *
+     * @return int
+     */
+    public static function progress_interval(): int {
+        $interval = (int)get_config('supervideo', 'progressinterval');
+        return in_array($interval, self::PROGRESS_INTERVALS, true) ? $interval : self::DEFAULT_PROGRESS_INTERVAL;
+    }
+
+    /**
+     * Lock writes to one authenticated viewing record.
+     *
+     * @param int $viewid Viewing record.
+     * @return \core\lock\lock
+     */
+    private static function lock(int $viewid) {
+        $factory = \core\lock\lock_config::get_lock_factory('mod_supervideo_progress');
+        $lock = $factory->get_lock((string)$viewid, 10);
+        if (!$lock) {
+            throw new moodle_exception('locktimeout', 'error');
+        }
+        return $lock;
+    }
+
+    /**
+     * Derive a scoped key without exposing the stored random secret.
+     *
+     * @param object $view Owned viewing record.
+     * @return string
+     */
+    private static function key(object $view): string {
+        return hash_hmac('sha256', "{$view->id}:{$view->user_id}:{$view->cm_id}", $view->progresssecret);
+    }
+
+    /**
+     * Issue the progress key when rendering authorised playback, including upgraded views.
+     *
+     * @param int $viewid Viewing record.
+     * @return string
+     */
+    public static function progress_key(int $viewid): string {
+        global $DB, $USER;
+        if (!$viewid) {
+            return '';
+        }
+        $lock = self::lock($viewid);
+        try {
+            $view = $DB->get_record('supervideo_view', ['id' => $viewid, 'user_id' => $USER->id], '*', MUST_EXIST);
+            if (empty($view->progresssecret)) {
+                $view->progresssecret = bin2hex(random_bytes(32));
+                $DB->set_field('supervideo_view', 'progresssecret', $view->progresssecret, ['id' => $viewid]);
+            }
+            return self::key($view);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Return the maximum permitted playback multiplier.
+     *
+     * @return float
+     */
+    public static function maximum_rate(): float {
+        $rates = array_map('floatval', explode(',', (string)get_config('supervideo', 'speed')));
+        return max(1.0, min(4.0, max($rates)));
+    }
+
     /**
      * Create function.
      *
@@ -49,10 +123,11 @@ class supervideo_view {
         $supervideoview = $DB->get_record_sql($sql, ["cm_id" => $cmid, "user_id" => $USER->id]);
 
         if ($supervideoview) {
-            if ($supervideoview->currenttime > ($supervideoview->duration - 3)) {
-                return self::internal_create($cmid);
-            }
-            if ($supervideoview->percent < 90) {
+            if ($supervideoview->percent < 100) {
+                if ($supervideoview->duration > 0 && $supervideoview->currenttime >= $supervideoview->duration - 1) {
+                    // A previous incomplete viewing may have reached the end; allow the missing segments to be replayed.
+                    $supervideoview->currenttime = 0;
+                }
                 return $supervideoview;
             }
         }
@@ -91,69 +166,105 @@ class supervideo_view {
     }
 
     /**
-     * Function update
+     * Merge the batch under a record lock. The browser cannot set the grade or percentage.
+     * Credit is based on server-observed elapsed time, only while playback is active.
      *
-     * @param $viewid
-     * @param $currenttime
-     * @param $duration
-     * @param $percent
-     * @param $map
-     *
-     * @return bool
-     * @throws coding_exception
-     * @throws dml_exception
-     * @throws moodle_exception
+     * @param int $viewid Viewing record.
+     * @param int $currenttime Reported position in seconds.
+     * @param int $duration Reported media duration.
+     * @param array $incomingmap Candidate watched segments.
+     * @param string $key Server-issued playback key.
+     * @param string $batchid Unique batch identifier.
+     * @param string $event Playback event.
+     * @param float $rate Reported playback speed, bounded by site policy.
+     * @return array Authoritative acknowledgement.
      */
-    public static function update($viewid, $currenttime, $duration, $percent, $map) {
+    public static function update(
+        int $viewid,
+        int $currenttime,
+        int $duration,
+        array $incomingmap,
+        string $key,
+        string $batchid,
+        string $event,
+        float $rate
+    ): array {
         global $DB, $USER, $CFG;
 
-        $supervideoview = $DB->get_record('supervideo_view', ['id' => $viewid, "user_id" => $USER->id]);
+        $lock = self::lock($viewid);
+        try {
+            $view = $DB->get_record('supervideo_view', ['id' => $viewid, 'user_id' => $USER->id], '*', MUST_EXIST);
+            if (empty($view->progresssecret) || !hash_equals(self::key($view), $key)) {
+                throw new \invalid_parameter_exception('Invalid progress key. Reload the activity.');
+            }
 
-        if ($supervideoview) {
-            // Never lose watched segments when two tabs save progress at nearly
-            // the same time. Only one new segment can be accepted per elapsed
-            // server second; the external service already reduces each request
-            // to the segment matching the reported playback position.
-            $storedmap = json_decode($supervideoview->map, true);
-            $incomingmap = json_decode($map, true);
-            $mergedmap = is_array($storedmap) ? $storedmap : [];
-            $now = time();
-            $canacceptnew = $now > (int)$supervideoview->timemodified;
-            $acceptednew = false;
-            if (is_array($incomingmap)) {
+            // A stable duration is essential: segment indices must keep their original meaning.
+            if ($view->duration > 0 && $duration > 0 && abs($duration - (int)$view->duration) > 1) {
+                throw new \invalid_parameter_exception('The reported video duration has changed.');
+            }
+            $duration = (int)$view->duration ?: $duration;
+            $currenttime = min($currenttime, $duration);
+            $length = min(100, $duration);
+            $stored = json_decode($view->map ?? '{}', true);
+            $map = is_array($stored) ? $stored : [];
+            $state = json_decode($view->progressstate ?? '{}', true) ?: [];
+            $batches = $state['batches'] ?? [];
+            if (in_array($batchid, $batches, true)) {
+                return ['success' => true, 'exec' => 'OK', 'map' => $view->map, 'percent' => (int)$view->percent];
+            }
+            $now = (int)round(microtime(true) * 1000);
+            $rate = max(0.25, min(self::maximum_rate(), $rate));
+            $last = (int)($state['clock'] ?? $now);
+            $playing = !empty($state['playing']);
+            $credit = (float)($state['credit'] ?? 0);
+            $cost = $length > 0 ? $duration * 1000 / $length : 1000;
+            // Keep only a bounded reserve: a paused or abandoned player cannot bank unlimited credit.
+            $window = max(30, 2 * self::progress_interval()) * 1000;
+            if ($playing) {
+                $previousrate = max(0.25, min(self::maximum_rate(), (float)($state['rate'] ?? 1)));
+                $elapsed = max(0, min($window, $now - $last));
+                $credit += $elapsed * $previousrate;
+            }
+            // Allow one bounded initial rounding/network tolerance, not one per request.
+            if ($playing && $now > $last && empty($state['tolerance'])) {
+                $credit += min(500, $cost);
+                $state['tolerance'] = true;
+            }
+            $credit = min($credit, max($cost, $window * self::maximum_rate()));
+            if ($length > 0 && $playing && $event !== 'play') {
                 foreach ($incomingmap as $position => $watched) {
-                    $position = (int)$position;
-                    if (empty($watched) || !empty($mergedmap[$position])) {
+                    if ($position < 1 || $position > $length || !$watched || !empty($map[$position])) {
                         continue;
                     }
-                    if ($canacceptnew && !$acceptednew) {
-                        $mergedmap[$position] = 1;
-                        $acceptednew = true;
+                    if ($credit + 0.001 < $cost) {
+                        break;
                     }
+                    $map[$position] = 1;
+                    $credit -= $cost;
                 }
             }
-            ksort($mergedmap);
-
-            $duration = max((int)$duration, (int)$supervideoview->duration);
-            $percent = self::calculate_percent_from_map(json_encode($mergedmap), $duration);
-            $percent = max((int)$supervideoview->percent, $percent);
-
-            $supervideoview->currenttime = $currenttime;
-            $supervideoview->duration = $duration;
-            $supervideoview->percent = $percent;
-            $supervideoview->map = json_encode($mergedmap);
-            if ($acceptednew) {
-                $supervideoview->timemodified = $now;
-            }
-
-            $status = $DB->update_record("supervideo_view", $supervideoview);
+            ksort($map);
+            $view->duration = $duration;
+            $view->currenttime = $currenttime;
+            $view->map = json_encode($map);
+            $view->percent = max((int)$view->percent, self::calculate_percent_from_map($view->map, $duration));
+            $view->timemodified = time();
+            $view->progressstate = json_encode([
+                'clock' => $now,
+                'playing' => in_array($event, ['play', 'progress'], true),
+                'rate' => $rate,
+                'credit' => max(0, $credit),
+                'tolerance' => !empty($state['tolerance']),
+                'batches' => array_slice(array_merge($batches, [$batchid]), -64),
+            ]);
+            $DB->update_record('supervideo_view', $view);
 
             require_once("{$CFG->dirroot}/mod/supervideo/classes/grade/grades_util.php");
-            grades_util::update($supervideoview->cm_id, $percent);
-
-            return $status;
+            grades_util::update($view->cm_id, $view->percent);
+            return ['success' => true, 'exec' => 'OK', 'map' => $view->map, 'percent' => (int)$view->percent];
+        } finally {
+            $lock->release();
         }
-        return false;
     }
 
     /**

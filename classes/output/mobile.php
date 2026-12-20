@@ -69,6 +69,10 @@ class mobile {
                 "function define(dependencies, factory) { exported = factory(); }\n" .
                 file_get_contents($CFG->dirroot . "/mod/supervideo/amd/src/marker_controller.js") .
                 "\nreturn exported; })();\n" .
+                "var supervideoProgress = (function() { var exported; " .
+                "function define(dependencies, factory) { exported = factory(); }\n" .
+                file_get_contents($CFG->dirroot . "/mod/supervideo/amd/src/progress_batcher.js") .
+                "\nreturn exported; })();\n" .
                 file_get_contents($CFG->dirroot . "/mod/supervideo/js/mobileapp/player.js"),
             "otherdata" => ["cmid" => $cm->id],
             "files" => [],

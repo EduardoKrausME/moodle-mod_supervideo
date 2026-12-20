@@ -56,6 +56,8 @@ class provider implements
             'map' => 'privacy:metadata:supervideo_view:map',
             'timecreated' => 'privacy:metadata:supervideo_view:timecreated',
             'timemodified' => 'privacy:metadata:supervideo_view:timemodified',
+            'progresssecret' => 'privacy:metadata:supervideo_view:progresssecret',
+            'progressstate' => 'privacy:metadata:supervideo_view:progressstate',
         ], 'privacy:metadata:supervideo_view');
 
         $collection->add_external_location_link("ottflix", [

@@ -2,6 +2,11 @@
 
 This changelog records verified changes between consecutive published GitHub release tags. Earlier releases remain available in the GitHub release history.
 
+## Unreleased (3.4.4)
+
+- Batch watched segments at a configurable interval (default 10 seconds), and flush on playback start, pause and end.
+- Validate a server-issued progress key against the authenticated viewing record and bound new progress by elapsed playback time; keep unconfirmed segments pending and merge under a Moodle lock (#115).
+
 ## Unreleased (3.4.1)
 
 - Declared personal data sent to the configured OttFlix service during standard video playback in the Moodle Privacy API, and clarified the administrator-facing privacy notice and English, Portuguese and Spanish translations (#103).

@@ -134,6 +134,12 @@ class view {
      * @throws Exception
      */
     public function get_player() {
+        global $PAGE;
+        $PAGE->requires->js_call_amd("mod_supervideo/player_create", "configure_progress", [
+            supervideo_view::progress_key((int)$this->supervideoview->id),
+            supervideo_view::progress_interval(),
+            (string)($this->supervideoview->map ?? '{}'),
+        ]);
         $manager = new player_manager(
             $this->cm,
             $this->course,

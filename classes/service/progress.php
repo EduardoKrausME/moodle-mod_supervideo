@@ -52,6 +52,10 @@ class progress extends external_api {
             'duration' => new external_value(PARAM_INT, 'The duration', VALUE_REQUIRED),
             'percent' => new external_value(PARAM_INT, 'The percent', VALUE_REQUIRED),
             'map' => new external_value(PARAM_RAW, 'The map', VALUE_REQUIRED),
+            'key' => new external_value(PARAM_RAW, 'Server-issued progress key', VALUE_REQUIRED),
+            'batchid' => new external_value(PARAM_RAW, 'Unique batch identifier', VALUE_REQUIRED),
+            'event' => new external_value(PARAM_ALPHA, 'Playback event', VALUE_REQUIRED),
+            'rate' => new external_value(PARAM_FLOAT, 'Playback speed', VALUE_DEFAULT, 1),
         ]);
     }
 
@@ -63,7 +67,11 @@ class progress extends external_api {
      * @param int $duration
      * @param int $percent
      *
-     * @param     $map
+     * @param string $map Candidate segments.
+     * @param string $key Server-issued progress key.
+     * @param string $batchid Unique batch identifier.
+     * @param string $event Playback event.
+     * @param float $rate Playback speed.
      *
      * @return array
      *
@@ -72,7 +80,7 @@ class progress extends external_api {
      * @throws invalid_parameter_exception
      * @throws moodle_exception
      */
-    public static function save($viewid, $currenttime, $duration, $percent, $map) {
+    public static function save($viewid, $currenttime, $duration, $percent, $map, $key, $batchid, $event, $rate = 1) {
         global $DB, $USER;
 
         $params = self::validate_parameters(self::save_parameters(), [
@@ -81,11 +89,14 @@ class progress extends external_api {
             'duration' => $duration,
             'percent' => $percent,
             'map' => $map,
+            'key' => $key,
+            'batchid' => $batchid,
+            'event' => $event,
+            'rate' => $rate,
         ]);
         $viewid = $params['view_id'];
         $currenttime = $params['currenttime'];
         $duration = $params['duration'];
-        $percent = $params['percent'];
         $map = $params['map'];
 
         $view = $DB->get_record('supervideo_view', [
@@ -112,30 +123,25 @@ class progress extends external_api {
         if (!is_array($decodedmap)) {
             throw new invalid_parameter_exception('The progress map is invalid.');
         }
-        // Never trust a cumulative watched map supplied by the browser. The service accepts
-        // only the segment that corresponds to the reported playback position. The analytics
-        // layer merges that single segment with previously accepted server-side progress.
+        if (!preg_match('/^[a-f0-9]{64}$/D', $params['key'])) {
+            throw new invalid_parameter_exception('Invalid progress key. Reload the activity.');
+        }
+        if (!preg_match('/^[a-f0-9]{32}$/D', $params['batchid'])) {
+            throw new invalid_parameter_exception('Invalid progress batch identifier.');
+        }
+        if (!in_array($params['event'], ['play', 'pause', 'progress', 'ended'], true)) {
+            throw new invalid_parameter_exception('Invalid playback event.');
+        }
         $normalisedmap = [];
-        if ($duration > 0 && $currenttime > 0) {
-            $progresslength = min($duration, 100);
-            if ($progresslength > 0) {
-                if ($progresslength < 100) {
-                    $position = $currenttime;
-                } else {
-                    $position = (int)floor($currenttime / $duration * $progresslength);
-                }
-                $position = max(1, min($progresslength, $position));
-                if (!empty($decodedmap[$position])) {
-                    $normalisedmap[$position] = 1;
-                }
+        foreach ($decodedmap as $position => $watched) {
+            if (is_int($position) && $position >= 1 && $position <= 100 && ($watched === 1 || $watched === true)) {
+                $normalisedmap[$position] = 1;
             }
         }
-        $map = json_encode($normalisedmap);
-
-        // The client percentage is informational only. Authoritative progress is
-        // recalculated from segments accepted by the server.
-        supervideo_view::update($viewid, $currenttime, $duration, 0, $map);
-        return ['success' => true, 'exec' => "OK"];
+        ksort($normalisedmap);
+        // Never trust the client percentage. The analytics layer validates the key and elapsed-time budget.
+        return supervideo_view::update($viewid, $currenttime, $duration, $normalisedmap,
+            $params['key'], $params['batchid'], $params['event'], $params['rate']);
     }
 
     /**
@@ -147,6 +153,8 @@ class progress extends external_api {
         return new external_single_structure([
             'success' => new external_value(PARAM_BOOL),
             'exec' => new external_value(PARAM_RAW),
+            'map' => new external_value(PARAM_RAW, 'Accepted segments'),
+            'percent' => new external_value(PARAM_INT, 'Accepted percentage'),
         ]);
     }
 }

@@ -23,11 +23,7 @@
 
 var that = this;
 var supervideoCleanup = [];
-var supervideoSaveTimer = null;
-var supervideoMap = [];
-var supervideoLastBucket = -1;
-var supervideoLastPercent = -1;
-var supervideoDuration = 0;
+var supervideoTracker = null;
 var youtubeStop = null;
 var youtubeDispatchTimer = null;
 var youtubeResume = 0;
@@ -63,9 +59,9 @@ function cleanup() {
         try { fn(); } catch (e) { /* Ignore stale player cleanup. */ }
     });
     supervideoCleanup = [];
-    if (supervideoSaveTimer) {
-        clearTimeout(supervideoSaveTimer);
-        supervideoSaveTimer = null;
+    if (supervideoTracker) {
+        supervideoTracker.close();
+        supervideoTracker = null;
     }
 }
 
@@ -83,65 +79,16 @@ function decodeMap(encoded) {
     }
 }
 
-function progressLength(duration) {
-    return Math.max(1, Math.min(100, Math.floor(duration || 100)));
+function saveProgress(currentTime, duration, event = "progress", rate = 1) {
+    if (!supervideoTracker || !that.supervideoData) {
+        return;
+    }
+    supervideoTracker.observe(currentTime, duration, event, rate);
 }
 
-function saveProgress(currentTime, duration, force) {
-    currentTime = Math.max(0, Math.floor(Number(currentTime) || 0));
-    duration = Math.max(0, Math.floor(Number(duration) || 0));
-    if (!duration || !that.supervideoData) {
-        return;
-    }
-    if (duration - currentTime <= 1 && currentTime > 0) {
-        currentTime = duration;
-    }
-    supervideoDuration = duration;
-    var length = progressLength(duration);
-    var bucket = length < 100 ? currentTime : Math.floor(currentTime / duration * length);
-    bucket = Math.max(0, Math.min(length, bucket));
-    if (bucket > 0) {
-        supervideoMap[bucket] = 1;
-    }
-
-    var watched = 0;
-    for (var i = 1; i <= length; i++) {
-        watched += supervideoMap[i] ? 1 : 0;
-    }
-    var percent = length < 100 ? Math.floor(watched / length * 100) : watched;
-    that.supervideoPercent = percent;
-
-    if (!force && bucket === supervideoLastBucket && percent === supervideoLastPercent) {
-        return;
-    }
-    supervideoLastBucket = bucket;
-    supervideoLastPercent = percent;
-
-    var send = function() {
-        supervideoSaveTimer = null;
-        // Snapshot the payload before asynchronous site resolution or navigation.
-        var payload = {
-            view_id: that.supervideoData.config.viewid,
-            currenttime: currentTime,
-            duration: duration,
-            percent: percent,
-            map: JSON.stringify(supervideoMap)
-        };
-        currentSite().then(function(site) {
-            return site.write("mod_supervideo_progress_save_mobile", payload);
-        }).catch(function(error) {
-            console.warn('mod_supervideo progress could not be saved', error);
-        });
-    };
-
-    if (force) {
-        if (supervideoSaveTimer) {
-            clearTimeout(supervideoSaveTimer);
-            supervideoSaveTimer = null;
-        }
-        send();
-    } else if (!supervideoSaveTimer) {
-        supervideoSaveTimer = setTimeout(send, 1200);
+function resetProgressSample(time) {
+    if (supervideoTracker) {
+        supervideoTracker.discontinuity(time);
     }
 }
 
@@ -528,10 +475,7 @@ function bindHls(data) {
                 markers.setAvailable(value === "vod");
                 if (value !== "vod") {
                     that.supervideoPercent = null;
-                    if (supervideoSaveTimer) {
-                        clearTimeout(supervideoSaveTimer);
-                        supervideoSaveTimer = null;
-                    }
+                    resetProgressSample();
                 }
             },
             error: function(key) {
@@ -539,20 +483,33 @@ function bindHls(data) {
                 stop();
             }
         });
-        var onPlaying = function() { played = true; };
+        var onPlaying = function() {
+            played = true;
+            if (controller.validPosition(media.currentTime, media.duration)) {
+                saveProgress(media.currentTime, media.duration, "play", media.playbackRate);
+            }
+        };
         var onProgress = function(event) {
             if (active && played && !media.seeking && that.supervideoData === data &&
                     (event.type !== "timeupdate" || !media.paused) &&
                     controller.validPosition(media.currentTime, media.duration) && captionMayReport(media)) {
-                saveProgress(media.currentTime, media.duration, event.type !== "timeupdate");
+                saveProgress(media.currentTime, media.duration, event.type === "timeupdate" ? "progress" : event.type, media.playbackRate);
             }
         };
         media.addEventListener("playing", onPlaying);
+        media.addEventListener("seeking", resetProgressSample);
+        const hlsSeeked = () => resetProgressSample(media.currentTime);
+        const hlsRate = () => onProgress({type: "timeupdate"});
+        media.addEventListener("seeked", hlsSeeked);
+        media.addEventListener("ratechange", hlsRate);
         ["timeupdate", "pause", "ended"].forEach(function(event) {
             media.addEventListener(event, onProgress);
         });
         cleanupMedia = function() {
             media.removeEventListener("playing", onPlaying);
+            media.removeEventListener("seeking", resetProgressSample);
+            media.removeEventListener("seeked", hlsSeeked);
+            media.removeEventListener("ratechange", hlsRate);
             ["timeupdate", "pause", "ended"].forEach(function(event) {
                 media.removeEventListener(event, onProgress);
             });
@@ -578,24 +535,36 @@ function bindHtml5() {
         const captionController = bindMobileCaptions(media, data, true);
         const markers = bindNativeMarkers(media, data, true);
         var onTime = function() {
-            if (captionMayReport(media)) {
-                saveProgress(media.currentTime, media.duration, false);
+            if (!media.paused && !media.seeking && captionMayReport(media)) {
+                saveProgress(media.currentTime, media.duration, "progress", media.playbackRate);
             }
         };
         var onPause = function() {
             if (captionMayReport(media)) {
-                saveProgress(media.currentTime, media.duration, true);
+                saveProgress(media.currentTime, media.duration, "pause", media.playbackRate);
             }
         };
         var onEnded = function() {
             if (captionMayReport(media)) {
-                saveProgress(media.duration, media.duration, true);
+                saveProgress(media.duration, media.duration, "ended", media.playbackRate);
             }
         };
+        var onPlay = function() {
+            saveProgress(media.currentTime, media.duration, "play", media.playbackRate);
+        };
+        media.addEventListener('play', onPlay);
+        media.addEventListener('seeking', resetProgressSample);
+        const seeked = () => resetProgressSample(media.currentTime);
+        media.addEventListener('seeked', seeked);
+        media.addEventListener('ratechange', onTime);
         media.addEventListener('timeupdate', onTime);
         media.addEventListener('pause', onPause);
         media.addEventListener('ended', onEnded);
         supervideoCleanup.push(function() {
+            media.removeEventListener('play', onPlay);
+            media.removeEventListener('seeking', resetProgressSample);
+            media.removeEventListener('seeked', seeked);
+            media.removeEventListener('ratechange', onTime);
             media.removeEventListener('timeupdate', onTime);
             media.removeEventListener('pause', onPause);
             media.removeEventListener('ended', onEnded);
@@ -659,7 +628,7 @@ function bindYoutube() {
 
     function flushObserved() {
         if (last && that.supervideoData === data) {
-            saveProgress(last.time, last.duration, true);
+            saveProgress(last.time, last.duration, "pause");
             last = null;
         }
     }
@@ -711,7 +680,7 @@ function bindYoutube() {
         fail("mobile_youtubeloaderror", true, true);
     }
 
-    function observe(force) {
+    function observe(force, event = "pause") {
         if (!valid() || !played || !player) {
             return;
         }
@@ -725,7 +694,7 @@ function bindYoutube() {
         }
         youtubeResume = Math.min(time, duration);
         last = {time: youtubeResume, duration: duration};
-        saveProgress(last.time, last.duration, force);
+        saveProgress(last.time, last.duration, force ? event : "progress", player.getPlaybackRate ? player.getPlaybackRate() : 1);
         if (force) {
             last = null;
         }
@@ -790,6 +759,8 @@ function bindYoutube() {
                         if (markerPlaying) {
                             played = true;
                             if (interval === null) {
+                                saveProgress(player.getCurrentTime(), player.getDuration(), "play",
+                                    player.getPlaybackRate ? player.getPlaybackRate() : 1);
                                 interval = setInterval(function() {
                                     observe(false);
                                 }, 1000);
@@ -797,9 +768,9 @@ function bindYoutube() {
                         } else if (interval !== null) {
                             clearInterval(interval);
                             interval = null;
-                            observe(true);
+                            observe(true, event.data === window.YT.PlayerState.ENDED ? "ended" : "pause");
                         } else if (event.data === window.YT.PlayerState.ENDED && played) {
-                            observe(true);
+                            observe(true, "ended");
                         }
                     }
                 }
@@ -875,8 +846,20 @@ function bindVimeo() {
             var player = new window.Vimeo.Player(iframe);
             var markers = bindExternalMarkers(data, time => player.setCurrentTime(time));
             var playing = false;
-            var onPlay = function() { playing = true; };
-            var onPause = function() { playing = false; };
+            var playbackRate = 1;
+            var onRate = position => { playbackRate = position.playbackRate || 1; };
+            var onPlay = function(position) {
+                playing = true;
+                saveProgress(position.seconds, position.duration, "play", playbackRate);
+            };
+            var onPause = function(position) {
+                playing = false;
+                saveProgress(position.seconds, position.duration, "pause", playbackRate);
+            };
+            var onSeeked = function(position) {
+                resetProgressSample(position.seconds);
+                onMarker(position);
+            };
             var onMarker = function(position) { markers.update(position.seconds, position.duration); };
             if (data.config.currenttime > 0) {
                 player.setCurrentTime(data.config.currenttime).catch(function() {});
@@ -884,18 +867,19 @@ function bindVimeo() {
             var onTime = function(position) {
                 onMarker(position);
                 if (active && that.supervideoData === data && markers.mayReport(position.seconds, playing)) {
-                    saveProgress(position.seconds, position.duration, false);
+                    saveProgress(position.seconds, position.duration, "progress", playbackRate);
                 }
             };
             var onEnded = function(position) {
                 playing = false;
                 if (active && that.supervideoData === data && markers.mayReport(position.duration, false)) {
-                    saveProgress(position.duration, position.duration, true);
+                    saveProgress(position.duration, position.duration, "ended", playbackRate);
                 }
             };
             player.on("play", onPlay);
+            player.on("playbackratechange", onRate);
             player.on("pause", onPause);
-            player.on("seeked", onMarker);
+            player.on("seeked", onSeeked);
             player.on('timeupdate', onTime);
             player.on('ended', onEnded);
             Promise.all([player.getCurrentTime(), player.getDuration()]).then(values => {
@@ -906,8 +890,9 @@ function bindVimeo() {
             supervideoCleanup.push(function() {
                 markers.stop();
                 player.off("play", onPlay);
+                player.off("playbackratechange", onRate);
                 player.off("pause", onPause);
-                player.off("seeked", onMarker);
+                player.off("seeked", onSeeked);
                 player.off('timeupdate', onTime);
                 player.off('ended', onEnded);
             });
@@ -934,15 +919,15 @@ function bindMessages(type) {
             if (type === 'pandavideo') {
                 if (data.message === 'panda_allData' && data.playerData) {
                     duration = Number(data.playerData.duration) || 0;
-                } else if (data.message === 'panda_timeupdate' && duration) {
-                    saveProgress(data.currentTime, duration, false);
+                } else if (['panda_timeupdate', 'panda_play', 'panda_pause', 'panda_ended'].includes(data.message) && duration) {
+                    saveProgress(data.currentTime, duration, data.message === "panda_timeupdate" ? "progress" : data.message.slice(6));
                 }
             } else if (type === 'ottflix') {
-                if (data.origem === 'OTTFLIX-player' && identifiers.has(data.identifier) && data.name === 'progress') {
-                    saveProgress(data.currentTime, data.duration, false);
+                if (data.origem === 'OTTFLIX-player' && identifiers.has(data.identifier) && ['progress', 'play', 'pause', 'ended'].includes(data.name)) {
+                    saveProgress(data.currentTime, data.duration, data.name);
                 }
-            } else if (type === 'embed' && data.origem === 'supervideo-embed' && data.name === 'progress') {
-                saveProgress(data.currentTime, data.duration, false);
+            } else if (type === 'embed' && data.origem === 'supervideo-embed' && ['progress', 'play', 'pause', 'ended'].includes(data.name)) {
+                saveProgress(data.currentTime, data.duration, data.name);
             }
         };
         window.addEventListener('message', receive);
@@ -960,7 +945,20 @@ this.supervideoPlaybackLoaded = function(result) {
     this.supervideoError = '';
     this.supervideoData = result;
     this.supervideoCmid = Number((this.CONTENT_OTHERDATA && this.CONTENT_OTHERDATA.cmid) || this.supervideoCmid || 0);
-    supervideoMap = decodeMap(result.config.datamap);
+    supervideoTracker = supervideoProgress.create({
+        viewid: result.config.viewid,
+        key: result.config.progresskey,
+        interval: result.config.progressinterval,
+        map: decodeMap(result.config.datamap),
+        send: payload => currentSite().then(site => site.write("mod_supervideo_progress_save_mobile", payload)),
+        change: (map, percent) => { if (that.supervideoData === result) { that.supervideoPercent = percent; } },
+        confirm: (response, payload) => {
+            if (that.supervideoData === result && (payload.event === "pause" || payload.event === "ended")) {
+                that.supervideoPercent = response.percent;
+            }
+        },
+        error: error => console.warn("mod_supervideo progress could not be saved", error)
+    });
     this.supervideoPercent = null;
     this.supervideoYoutubeError = "";
     this.supervideoYoutubeBrowser = false;
@@ -972,8 +970,6 @@ this.supervideoPlaybackLoaded = function(result) {
     this.supervideoHlsError = "";
     this.supervideoHlsMode = "";
     if ((type === "file" || type === "link") && result.content.ishls) {
-        supervideoLastBucket = -1;
-        supervideoLastPercent = -1;
         hlsDispatchTimer = setTimeout(function() {
             hlsDispatchTimer = null;
             if (that.supervideoData === result) {
@@ -997,7 +993,7 @@ this.supervideoPlaybackLoaded = function(result) {
         } else if (type === 'vimeo') {
             bindVimeo();
         } else if (type === 'drive') {
-            saveProgress(1, 1, true);
+            // Google Drive provides no verified progress events.
         } else if (type === 'pandavideo' || type === 'ottflix' || type === 'embed') {
             bindMessages(type);
         }

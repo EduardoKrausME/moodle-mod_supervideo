@@ -71,6 +71,9 @@ jobs:
         # Uncomment this to run Behat tests using the Moodle App.
         # MOODLE_APP: 'true'
 
+    - name: JavaScript regression tests
+      run: node --test plugin/tests/js/*test.js
+
     - name: PHP Lint
       if: ${{ !cancelled() }}
       run: moodle-plugin-ci phplint
