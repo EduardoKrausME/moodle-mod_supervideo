@@ -37,22 +37,27 @@ define([], function() {
         let closed = false;
         let playing = false;
         let sequence = 0;
+        let attempted = null;
+        let closeFailures = 0;
         // The server chooses the instance ID; a client cannot invent a new replay namespace.
         const instance = typeof config.key === "string" && /^[a-f0-9]{88}$/.test(config.key) ? config.key.slice(0, 24) : "";
         const queue = [];
 
         function drain() {
-            if (busy || !queue.length || !instance) {
+            if (busy || retry !== null || !queue.length || !instance) {
                 return;
             }
             busy = true;
             const payload = queue[0];
+            attempted = payload;
             Promise.resolve().then(() => config.send(payload)).then(result => {
                 if (!result || !result.success) {
                     throw new Error("Progress was not acknowledged.");
                 }
                 Object.assign(map, JSON.parse(result.map || "{}"));
                 queue.shift();
+                attempted = null;
+                closeFailures = 0;
                 busy = false;
                 if (config.confirm) {
                     config.confirm(result, payload);
@@ -60,7 +65,7 @@ define([], function() {
                 drain();
             }).catch(error => {
                 busy = false;
-                if (closed) {
+                if (closed && ++closeFailures > 3) {
                     queue.length = 0;
                 } else if (retry === null) {
                     retry = setTimeout(() => {
@@ -90,7 +95,7 @@ define([], function() {
                 map: JSON.stringify(map)
             });
             // Replace only unsent periodic updates; preserve the order of lifecycle events.
-            if (event === "progress" && queue.length > (busy ? 1 : 0) &&
+            if (event === "progress" && queue.length > (attempted === queue[0] ? 1 : 0) &&
                     queue[queue.length - 1].event === "progress") {
                 queue[queue.length - 1] = payload;
             } else {
@@ -104,7 +109,7 @@ define([], function() {
             runStart = Number.isFinite(time) ? time : null;
         }
 
-        function observe(time, duration, event = "progress", rate = 1) {
+        function observe(time, duration, event = "progress", rate = 1, observedAt = Date.now()) {
             time = Number(time);
             duration = Number(duration);
             rate = Number(rate) || 1;
@@ -114,9 +119,12 @@ define([], function() {
             const whole = Math.floor(duration);
             const length = Math.min(100, whole);
             const position = Math.min(whole, Math.max(0, time));
-            const now = Date.now();
+            const now = Number.isFinite(observedAt) ? Math.max(last ? last.at : 0, observedAt) : Date.now();
             const rateChanged = last !== null && last.rate !== rate;
             const implicitPlay = event === "progress" && !playing;
+            if (event === "play" && playing) {
+                return;
+            }
             if (event === "play" || implicitPlay) {
                 runStart = implicitPlay && position <= rate ? 0 : position;
                 last = {time: runStart, at: now, rate: rate};
@@ -169,20 +177,511 @@ define([], function() {
             }
         }
 
-        function close() {
+        function suspend() {
             if (playing) {
                 flush("pause");
+                playing = false;
+                discontinuity();
             }
+        }
+
+        function close() {
+            suspend();
             closed = true;
             if (timer !== null) {
                 clearTimeout(timer);
             }
-            if (retry !== null) {
-                clearTimeout(retry);
+            // Keep the original in-flight/retry batch alive during SPA navigation.
+            // A closed tracker makes at most three additional retries after a failure.
+            drain();
+        }
+
+        return {observe, discontinuity, suspend, close};
+    }
+    /**
+     * Restore resume position once, when a finite duration is known, without a delayed second seek.
+     *
+     * @param {HTMLMediaElement} media Media.
+     * @param {number} requested Saved position.
+     * @returns {Function} Remove the pending listener.
+     */
+    function restorePosition(media, requested) {
+        const time = Number(requested);
+        function restore() {
+            if (Number.isFinite(media.duration) && media.duration > 0) {
+                media.removeEventListener("loadedmetadata", restore);
+                if (time > 0 && time < media.duration && media.currentTime === 0) {
+                    try {
+                        media.currentTime = time;
+                    } catch (error) {
+                        // A non-seekable source may still be played from its actual position.
+                    }
+                }
+            }
+        }
+        if (Number.isFinite(time) && time > 0) {
+            media.addEventListener("loadedmetadata", restore);
+            restore();
+        }
+        return () => media.removeEventListener("loadedmetadata", restore);
+    }
+
+    /**
+     * Bind actual HTML media events (including HLS VOD) to a single tracker.
+     * A seek, buffer or suppressed position must not be mistaken for played media.
+     *
+     * @param {HTMLMediaElement} media Native audio/video.
+     * @param {Object} adapter Observation, discontinuity and eligibility callbacks.
+     * @returns {Object} Disposable binding.
+     */
+    function bindMedia(media, adapter) {
+        let playing = false;
+        let waiting = false;
+        let stopped = false;
+        let ended = false;
+        let last = null;
+
+        function sample() {
+            const time = Number(media.currentTime);
+            const duration = Number(media.duration);
+            if (!Number.isFinite(time) || !Number.isFinite(duration) || duration < 1 || time < 0 ||
+                    (adapter.validPosition && !adapter.validPosition(time, duration))) {
+                return null;
+            }
+            return {time, duration, rate: media.playbackRate || 1};
+        }
+
+        function allowed() {
+            return !media.seeking && (!adapter.mayReport || adapter.mayReport());
+        }
+
+        function emit(position, event) {
+            adapter.observe(position.time, position.duration, event, position.rate);
+            last = position;
+        }
+
+        function finish(event, position) {
+            if (stopped || ended) {
+                return;
+            }
+            if (playing && last) {
+                emit(position || last, event);
+                playing = false;
+                adapter.discontinuity();
+            } else if (event === "ended" && last) {
+                emit(last, event);
+            }
+            ended = event === "ended";
+        }
+
+        function suspend() {
+            finish("pause");
+            adapter.discontinuity();
+        }
+
+        function start() {
+            if (stopped || media.paused || media.ended || waiting || !allowed()) {
+                return;
+            }
+            const position = sample();
+            if (position && !playing) {
+                ended = false;
+                playing = true;
+                emit(position, "play");
             }
         }
 
-        return {observe, discontinuity, close};
+        function progress() {
+            if (stopped || media.paused || media.ended || waiting) {
+                return;
+            }
+            const position = sample();
+            if (!position || !allowed()) {
+                suspend();
+                return;
+            }
+            if (!playing) {
+                start();
+            } else {
+                emit(position, "progress");
+            }
+        }
+
+        function onPlaying() {
+            waiting = false;
+            start();
+        }
+
+        function onWaiting() {
+            waiting = true;
+            finish("pause", allowed() ? sample() : null);
+        }
+
+        function onSeeking() {
+            suspend();
+        }
+
+        function onSeeked() {
+            adapter.discontinuity(Number(media.currentTime));
+            if (!waiting && !media.paused && !media.ended) {
+                start();
+            }
+        }
+
+        function onPause() {
+            finish(media.ended ? "ended" : "pause", allowed() ? sample() : null);
+        }
+
+        function onEnded() {
+            finish("ended", allowed() ? sample() : null);
+        }
+
+        const listeners = {
+            play: start, playing: onPlaying, waiting: onWaiting, seeking: onSeeking, seeked: onSeeked,
+            timeupdate: progress, ratechange: progress, pause: onPause, ended: onEnded,
+            error: suspend, emptied: suspend
+        };
+        Object.keys(listeners).forEach(event => media.addEventListener(event, listeners[event]));
+        // Autoplay may already have begun before the App has bound the media element.
+        if (!media.paused && media.readyState >= 2) {
+            start();
+        }
+        return {
+            suspend: suspend,
+            stop: function() {
+                if (!stopped) {
+                    suspend();
+                    stopped = true;
+                    Object.keys(listeners).forEach(event => media.removeEventListener(event, listeners[event]));
+                }
+            }
+        };
     }
-    return {create};
+
+    /**
+     * Normalise playback messages without treating a paused seek as playback.
+     * Providers with no play event may start from real movement before the first lifecycle event.
+     *
+     * @param {Object} adapter Tracker callbacks.
+     * @returns {Object} Provider event adapter.
+     */
+    function messageEvents(adapter) {
+        let playing = false;
+        let lifecycle = false;
+        let ended = false;
+        let seeking = false;
+        let last = null;
+        let candidate = null;
+        let rate = 1;
+
+        function finish(event = "pause", position = null) {
+            if (last && !ended && (playing || event === "ended")) {
+                const sample = playing && position ? position : last;
+                adapter.observe(sample.time, sample.duration, event, rate);
+            }
+            playing = false;
+            ended = ended || event === "ended";
+            candidate = null;
+            adapter.discontinuity();
+        }
+
+        function receive(time, duration, event, reportedRate, allowed = true, observedAt = Date.now()) {
+            const speed = Number(reportedRate);
+            if (Number.isFinite(speed) && speed > 0 && speed <= 4) {
+                rate = speed;
+            }
+            if (event === "ratechange") {
+                return;
+            }
+            if (event === "seeking" || event === "seeked") {
+                const resume = playing;
+                // Flush only the last known position, never the seek destination.
+                if (event === "seeking") {
+                    seeking = true;
+                    finish();
+                    playing = resume;
+                    last = null;
+                } else {
+                    seeking = false;
+                    adapter.discontinuity(Number(time));
+                }
+                candidate = null;
+                return;
+            }
+            const t = Number(time);
+            const d = Number(duration);
+            const position = Number.isFinite(t) && time !== null && time !== "" &&
+                Number.isFinite(d) && d >= 1 && t >= 0 && t <= d + 1 ? {time: Math.min(t, d), duration: d} : null;
+            if (event === "pause" || event === "ended") {
+                lifecycle = true;
+                finish(event, allowed && !seeking ? position : null);
+                return;
+            }
+            if (event === "play") {
+                lifecycle = true;
+                ended = false;
+                if (!playing) {
+                    last = null;
+                }
+                playing = true;
+            }
+            if ((event !== "play" && event !== "progress") || !position || seeking || !allowed) {
+                return;
+            }
+            if (!playing && !lifecycle && event === "progress") {
+                const now = observedAt;
+                if (!candidate || position.time <= candidate.time || now <= candidate.at ||
+                        position.time - candidate.time > (now - candidate.at) / 1000 * rate + 0.6 ||
+                        now - candidate.at > 5000) {
+                    candidate = {time: position.time, at: now};
+                    return;
+                }
+                playing = true;
+            }
+            if (!playing) {
+                return;
+            }
+            adapter.observe(position.time, position.duration, last ? "progress" : "play", rate, observedAt);
+            last = position;
+        }
+
+        return {receive: receive, stop: () => finish(), reset: () => {
+            const resume = playing;
+            finish();
+            playing = resume;
+            last = null;
+            seeking = false;
+        }};
+    }
+
+    /**
+     * Vimeo emits timeupdate even on paused seeks and bufferload.
+     * Only observe confirmed playback; dispose all provider callbacks together.
+     *
+     * @param {Object} player Vimeo Player.
+     * @param {Object} adapter Tracker callbacks.
+     * @param {Object} markers Marker controller.
+     * @returns {Object} Provider binding.
+     */
+    function bindVimeo(player, adapter, markers) {
+        const events = messageEvents(adapter);
+        let active = true;
+        let playing = false;
+        let seeking = false;
+        let buffering = false;
+        let pending = null;
+        function update(data, event, observedAt = Date.now()) {
+            if (!active) {
+                return;
+            }
+            const {seconds, duration} = data || {};
+            if (Number.isFinite(seconds) && Number.isFinite(duration)) {
+                markers.update(seconds, duration);
+            }
+            events.receive(seconds, duration, event, undefined,
+                !buffering && !seeking && markers.mayReport(seconds, playing), observedAt);
+        }
+
+        const handlers = {
+            play: data => {
+                playing = true;
+                update(data, "play");
+            },
+            playing: data => {
+                if (active && !playing) {
+                    playing = true;
+                    update(data, "play");
+                }
+            },
+            timeupdate: data => {
+                if (!active) {
+                    return;
+                }
+                if (playing && !seeking && !buffering) {
+                    // Vimeo can emit timeupdate immediately before seeking. Hold one sample
+                    // so that the seek event can discard the unplayed destination.
+                    if (pending) {
+                        update(pending.data, "progress", pending.at);
+                    }
+                    pending = {data, at: Date.now()};
+                } else {
+                    markers.update(data.seconds, data.duration);
+                }
+            },
+            pause: data => {
+                pending = null;
+                playing = false;
+                update(data, "pause");
+            },
+            ended: data => {
+                pending = null;
+                playing = false;
+                update(data, "ended");
+            },
+            seeking: data => {
+                pending = null;
+                seeking = true;
+                update(data, "seeking");
+            },
+            seeked: data => {
+                pending = null;
+                seeking = false;
+                update(data, "seeked");
+            },
+            bufferstart: () => {
+                pending = null;
+                buffering = true;
+                events.reset();
+            },
+            bufferend: () => { buffering = false; },
+            playbackratechange: data => {
+                if (pending && playing && !seeking && !buffering) {
+                    update(pending.data, "progress", pending.at);
+                    pending = null;
+                }
+                events.receive(null, null, "ratechange", data.playbackRate);
+            },
+        };
+        Object.keys(handlers).forEach(event => player.on(event, handlers[event]));
+        if (player.getPlaybackRate) {
+            Promise.resolve(player.getPlaybackRate()).then(rate => {
+                if (active) {
+                    events.receive(null, null, "ratechange", rate);
+                }
+            }).catch(() => {});
+        }
+        return {
+            seek: time => {
+                pending = null;
+                events.reset();
+                return player.setCurrentTime(time);
+            },
+            stop: () => {
+                if (active) {
+                    active = false;
+                    pending = null;
+                    events.stop();
+                    Object.keys(handlers).forEach(event => player.off(event, handlers[event]));
+                }
+            }
+        };
+    }
+
+    /**
+     * Translate Panda's documented event names and track readiness before seeking.
+     *
+     * @param {Object} adapter Tracker callbacks.
+     * @param {Function} seek Authorised iframe command.
+     * @param {number} resume Initial position.
+     * @param {Object} markers Marker controller.
+     * @returns {Object} Provider binding.
+     */
+    function bindPanda(adapter, seek, resume, markers) {
+        const events = messageEvents(adapter);
+        let duration = 0;
+        let resumePending = Number(resume) > 0;
+        function restore() {
+            if (resumePending) {
+                resumePending = false;
+                events.reset();
+                seek(Number(resume));
+            }
+        }
+        function receive(data) {
+            if (!data || typeof data !== "object") {
+                return;
+            }
+            const playerData = data.playerData || {};
+            const reportedDuration = Number(data.duration || playerData.duration);
+            if (Number.isFinite(reportedDuration) && reportedDuration >= 1) {
+                duration = reportedDuration;
+            }
+            const rate = data.playbackRate ?? data.speed ?? data.rate ?? playerData.playbackRate ?? playerData.speed;
+            if (data.message === "panda_ready" || data.message === "panda_allData") {
+                events.receive(null, null, "ratechange", rate);
+                restore();
+                return;
+            }
+            const names = {
+                panda_play: "play", panda_pause: "pause", panda_ended: "ended",
+                panda_timeupdate: "progress", panda_seeking: "seeking", panda_seeked: "seeked",
+                panda_speed_update: "ratechange", panda_error: "pause"
+            };
+            const event = names[data.message];
+            if (!event) {
+                return;
+            }
+            const time = Number(data.currentTime);
+            if (Number.isFinite(time) && duration > 0) {
+                markers.update(time, duration);
+            }
+            events.receive(data.currentTime, duration, event, rate,
+                markers.mayReport(time, event === "play" || event === "progress"));
+        }
+        return {receive, seek: time => {
+            events.reset();
+            return seek(time);
+        }, stop: events.stop};
+    }
+
+    /**
+     * Use a single timeline on both web and mobile for an OTTFlix sequence.
+     * Only translate a clip-local position when its supplied duration identifies that clip.
+     *
+     * @param {Array|string} identifiers Provider descriptors.
+     * @returns {Function} Normalize a message or reject an ambiguous item.
+     */
+    function ottflixTimeline(identifiers) {
+        const items = (Array.isArray(identifiers) ? identifiers : [identifiers])
+            .filter(Boolean).map(item => typeof item === "string" ? {identifier: item} : item);
+        const byId = new Map();
+        let total = 0;
+        const complete = items.length > 0 && items.every(item =>
+            item.identifier && Number.isFinite(Number(item.duration)) && Number(item.duration) > 0);
+        items.forEach(item => {
+            const duration = Number(item.duration);
+            byId.set(item.identifier, {offset: total, duration});
+            if (complete) {
+                total += duration;
+            }
+        });
+        return data => {
+            if (!data || data.origem !== "OTTFLIX-player" || !byId.has(data.identifier) ||
+                    !["play", "pause", "ended", "progress"].includes(data.name)) {
+                return null;
+            }
+            const item = byId.get(data.identifier);
+            let time = Number(data.currentTime);
+            let duration = Number(data.duration);
+            if (!Number.isFinite(time) || data.currentTime === null || data.currentTime === "") {
+                return null;
+            }
+            if (complete && items.length > 1) {
+                if (!Number.isFinite(duration) || duration <= 0 || Math.abs(duration - total) <= 1) {
+                    // The legacy aggregate event omits duration when the descriptor supplies it.
+                    duration = total;
+                } else if (Math.abs(duration - item.duration) <= 1 && time <= item.duration + 1) {
+                    time += item.offset;
+                    duration = total;
+                } else {
+                    return null;
+                }
+            } else if (items.length === 1 && complete && (!Number.isFinite(duration) || duration <= 0)) {
+                duration = total;
+            } else if (items.length > 1) {
+                // Unspecified clip durations cannot safely be combined into one viewing map.
+                return null;
+            }
+            if (!Number.isFinite(duration) || duration < 1 || time < 0 || time > duration + 1) {
+                return null;
+            }
+            return {
+                time: Math.min(time, duration), duration, identifier: data.identifier,
+                event: data.name === "ended" && time < duration - 1 ? "pause" : data.name,
+                rate: data.playbackRate ?? data.rate
+            };
+        };
+    }
+
+    return {create, bindMedia, messageEvents, restorePosition, bindVimeo, bindPanda, ottflixTimeline};
 });

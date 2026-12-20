@@ -66,12 +66,10 @@ class ottflix_provider extends base_provider {
         }
 
         $origins = [];
-        if (preg_match_all('/src=["\'](https?:\/\/[^"\']+)["\']/i', $html, $urls)) {
-            foreach ($urls[1] as $url) {
-                $origin = source_url_parser::origin(html_entity_decode($url));
-                if ($origin !== "") {
-                    $origins[$origin] = $origin;
-                }
+        foreach (source_url_parser::iframe_urls((string)$html) as $url) {
+            $origin = source_url_parser::origin($url);
+            if ($origin !== "") {
+                $origins[$origin] = $origin;
             }
         }
         $this->js("ottflix", [

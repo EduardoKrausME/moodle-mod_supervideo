@@ -82,6 +82,27 @@ class source_url_parser {
     }
 
     /**
+     * Add the embed resume parameter before the fragment without re-encoding the existing query.
+     *
+     * @param string $url Validated player URL.
+     * @param int $currenttime Saved playback position.
+     * @return string
+     */
+    public static function resume_url(string $url, int $currenttime): string {
+        if ($currenttime <= 0) {
+            return $url;
+        }
+        $fragment = explode("#", $url, 2);
+        $parts = explode("?", $fragment[0], 2);
+        $parameters = isset($parts[1]) && $parts[1] !== "" ? explode("&", $parts[1]) : [];
+        $parameters = array_filter($parameters, static function($parameter) {
+            return urldecode(explode("=", $parameter, 2)[0]) !== "t";
+        });
+        $parameters[] = "t=" . $currenttime;
+        return $parts[0] . "?" . implode("&", $parameters) . (isset($fragment[1]) ? "#" . $fragment[1] : "");
+    }
+
+    /**
      * Read an iframe source from provider-supplied HTML without executing or fetching it.
      *
      * DOM parsing decodes attribute entities exactly once. A stored URL must not
@@ -91,19 +112,32 @@ class source_url_parser {
      * @return string Absolute HTTP(S) URL or an empty string.
      */
     public static function iframe_url(string $html): string {
+        $urls = self::iframe_urls($html);
+        return $urls[0] ?? "";
+    }
+
+    /**
+     * Read only the HTTP(S) iframe sources in provider markup, in document order.
+     *
+     * @param string $html Provider markup.
+     * @return array
+     */
+    public static function iframe_urls(string $html): array {
         if (trim($html) === "") {
-            return "";
+            return [];
         }
         $document = new \DOMDocument();
         if (!$document->loadHTML("<meta charset=\"UTF-8\">" . $html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
-            return "";
+            return [];
         }
-        $iframe = $document->getElementsByTagName("iframe")->item(0);
-        if (!$iframe) {
-            return "";
+        $urls = [];
+        foreach ($document->getElementsByTagName("iframe") as $iframe) {
+            $url = $iframe->getAttribute("src");
+            if (self::is_http_url($url)) {
+                $urls[] = $url;
+            }
         }
-        $url = $iframe->getAttribute("src");
-        return self::is_http_url($url) ? $url : "";
+        return $urls;
     }
 
     /**

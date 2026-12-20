@@ -54,7 +54,7 @@ class embed_provider extends base_provider {
         ]);
         $currenttime = (int)$this->data->view->currenttime;
         if ($currenttime > 0) {
-            $url .= (strpos($url, "?") !== false ? "&" : "?") . "t=" . $currenttime;
+            $url = source_url_parser::resume_url($url, $currenttime);
         }
         return new player_result($OUTPUT->render_from_template("mod_supervideo/embed_iframe", [
             "elementid" => $this->data->elementid,

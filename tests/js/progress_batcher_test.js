@@ -46,7 +46,8 @@ function setup(interval = 10, rejectFirst = false, issuedKey = "a".repeat(88)) {
         key: issuedKey, viewid: 8, interval,
         send: async payload => {
             writes.push(payload);
-            if (rejectFirst && writes.length === 1) {
+            if ((rejectFirst === true && writes.length === 1) ||
+                    (typeof rejectFirst === "function" && rejectFirst(payload, writes.length))) {
                 throw new Error("Temporary failure");
             }
             Object.assign(map, JSON.parse(payload.map));
@@ -164,4 +165,51 @@ test("old unscoped keys do not send progress", async() => {
     s.tracker.observe(1, 10, "pause");
     await s.settle();
     assert.equal(s.writes.length, 0);
+});
+
+
+test("a failed periodic batch keeps its original ID even when newer observations arrive", async() => {
+    const s = setup(5, (payload, count) => payload.event === "progress" && count === 2);
+    s.tracker.observe(0, 60, "play");
+    await s.settle();
+    for (let time = 1; time <= 6; time++) {
+        await s.advance(1000);
+        s.tracker.observe(time, 60);
+    }
+    assert.equal(s.writes[1].event, "progress");
+    const original = s.writes[1].batchid;
+    s.tracker.observe(6, 60, "pause");
+    assert.equal(s.writes.length, 2);
+    await s.advance(5000);
+    assert.equal(s.writes[2].batchid, original);
+    assert.equal(s.writes.at(-1).event, "pause");
+});
+
+test("closing an activity preserves pending batches through a bounded retry", async() => {
+    const s = setup(5, true);
+    s.tracker.observe(0, 60, "play");
+    await s.settle();
+    await s.advance(1000);
+    s.tracker.observe(1, 60);
+    s.tracker.close();
+    await s.advance(5000);
+    assert.equal(s.writes[0].batchid, s.writes[1].batchid);
+    assert.equal(s.writes.at(-1).event, "pause");
+    assert.equal(JSON.parse(s.writes.at(-1).map)[1], 1);
+});
+
+test("BFCache suspension keeps a session usable when the page is restored", async() => {
+    const s = setup(5);
+    s.tracker.observe(0, 60, "play");
+    await s.settle();
+    await s.advance(1000);
+    s.tracker.observe(1, 60);
+    s.tracker.suspend();
+    await s.settle();
+    assert.equal(s.writes.at(-1).event, "pause");
+    await s.advance(8000);
+    s.tracker.observe(2, 60);
+    await s.settle();
+    assert.equal(s.writes.at(-1).event, "play");
+    assert.equal(s.writes.at(-1).batchid.slice(24), "00000003");
 });

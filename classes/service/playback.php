@@ -91,7 +91,7 @@ class playback extends external_api {
         return [
             "status" => true,
             "name" => format_string($supervideo->name, true, ["context" => $context]),
-            "content" => self::get_content($cm, $context, $supervideo),
+            "content" => self::get_content($cm, $context, $supervideo, (int)$view->currenttime),
             "captions" => \mod_supervideo\caption\repository::playback($supervideo, $context),
             "markers" => \mod_supervideo\util\marker_util::configuration($supervideo, $config),
             "config" => [
@@ -116,9 +116,10 @@ class playback extends external_api {
      * @param object $cm Course module.
      * @param context_module $context Module context.
      * @param object $supervideo Activity record.
+     * @param int $currenttime Saved playback position.
      * @return array
      */
-    private static function get_content($cm, context_module $context, $supervideo) {
+    private static function get_content($cm, context_module $context, $supervideo, int $currenttime) {
         global $USER;
         $source = (string)($supervideo->origem ?? "");
 
@@ -244,12 +245,9 @@ class playback extends external_api {
             } else {
                 $html = ottflix_repository::getplayer($cm->id, $identifier, $USER->id);
             }
-            $playerurl = "";
-            if (preg_match('/src=["\'](https?:\/\/[^"\']+)["\']/i', $html, $urlmatch)) {
-                $candidate = html_entity_decode($urlmatch[1], ENT_QUOTES | ENT_HTML5, "UTF-8");
-                if (source_url_parser::is_http_url($candidate)) {
-                    $playerurl = $candidate;
-                }
+            $playerurl = source_url_parser::iframe_url((string)$html);
+            if ($playerurl === "") {
+                throw new moodle_exception("idnotfound", "mod_supervideo");
             }
             return self::content([
                 "type" => "ottflix",
@@ -263,6 +261,9 @@ class playback extends external_api {
         }
 
         if ($source === "embed") {
+            if ($currenttime > 0) {
+                $url = source_url_parser::resume_url($url, $currenttime);
+            }
             return self::content([
                 "type" => "embed",
                 "source" => $source,

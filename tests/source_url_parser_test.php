@@ -37,6 +37,8 @@ use mod_supervideo\util\source_url_parser;
  * @covers \mod_supervideo\util\source_url_parser::is_http_url
  * @covers \mod_supervideo\util\source_url_parser::is_hls
  * @covers \mod_supervideo\util\source_url_parser::iframe_url
+ * @covers \mod_supervideo\util\source_url_parser::iframe_urls
+ * @covers \mod_supervideo\util\source_url_parser::resume_url
  */
 #[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "youtube_id")]
 #[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "drive_id")]
@@ -45,6 +47,8 @@ use mod_supervideo\util\source_url_parser;
 #[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_http_url")]
 #[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_hls")]
 #[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "iframe_url")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "resume_url")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "iframe_urls")]
 final class source_url_parser_test extends advanced_testcase {
     /**
      * YouTube URLs are normalized and foreign hosts are rejected.
@@ -129,6 +133,34 @@ final class source_url_parser_test extends advanced_testcase {
         ] as $url) {
             $this->assertFalse(source_url_parser::is_http_url($url), $url);
         }
+    }
+
+    /**
+     * A resume parameter replaces existing values without modifying signed query octets or the fragment.
+     */
+    public function test_resume_url(): void {
+        $url = "https://example.com/player?sig=a%2fb%3d&name=O'Reilly&t=1&tag=a&tag=b#chapter";
+        $this->assertSame($url, source_url_parser::resume_url($url, 0));
+        $this->assertSame("https://example.com/player?sig=a%2fb%3d&name=O'Reilly&tag=a&tag=b&t=42#chapter",
+            source_url_parser::resume_url($url, 42));
+        $this->assertSame("https://example.com/player?t=42#chapter",
+            source_url_parser::resume_url("https://example.com/player#chapter", 42));
+        $this->assertSame("https://example.com/player?t=42",
+            source_url_parser::resume_url("https://example.com/player?t=2&%74=3", 42));
+    }
+
+    /**
+     * Trusted provider origins are taken from actual iframe elements only.
+     */
+    public function test_multiple_iframe_urls(): void {
+        $html = '<script src="https://unrelated.example/loader.js"></script>' .
+            '<iframe src="https://player.example/one?a=1&amp;b=2"></iframe>' .
+            '<img src="https://unrelated.example/image.png">' .
+            '<iframe src="javascript:alert(1)"></iframe>' .
+            '<iframe src="https://player.example/two"></iframe>';
+        $this->assertSame(["https://player.example/one?a=1&b=2", "https://player.example/two"],
+            source_url_parser::iframe_urls($html));
+        $this->assertSame("https://player.example/one?a=1&b=2", source_url_parser::iframe_url($html));
     }
 
     /**

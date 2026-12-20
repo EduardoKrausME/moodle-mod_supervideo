@@ -300,31 +300,6 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             });
         },
 
-        _throttle: function(callback, wait) {
-            var last = 0;
-            var timer = null;
-            return function() {
-                var args = arguments;
-                var context = this;
-                var now = Date.now();
-                var remaining = wait - (now - last);
-                if (remaining <= 0) {
-                    if (timer) {
-                        clearTimeout(timer);
-                        timer = null;
-                    }
-                    last = now;
-                    callback.apply(context, args);
-                } else if (!timer) {
-                    timer = setTimeout(function() {
-                        timer = null;
-                        last = Date.now();
-                        callback.apply(context, args);
-                    }, remaining);
-                }
-            };
-        },
-
         _cleanup_when_removed: function(elementId, callback) {
             var observer = new MutationObserver(function() {
                 var element = document.getElementById(elementId);
@@ -376,51 +351,42 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
         ottflix: function (view_id, start_currenttime, elementId, identifier, allowedOrigins) {
             player_create._internal_view_id = view_id;
 
-            let totalDuration = false;
-            if (Array.isArray(identifier)) {
-                totalDuration = identifier.reduce((sum, item) => sum + (item.duration || 0), 0);
-            }
-
-            const identifiers = new Set(
-                (Array.isArray(identifier) ? identifier : [identifier])
-                    .filter(Boolean)
-                    .map(i => (typeof i === "string" ? i : i.identifier))
-                    .filter(Boolean)
-            );
-
+            const adapter = player_create._progress_adapter(view_id);
+            const timeline = Progress.ottflixTimeline(identifier);
+            let events = Progress.messageEvents(adapter);
+            let previous = null;
             const wrapper = document.getElementById(elementId);
-            const frames = wrapper ? Array.from(wrapper.querySelectorAll("iframe")) : [];
-            const allowedSources = new Set(frames.map(frame => frame.contentWindow).filter(Boolean));
             const origins = new Set((Array.isArray(allowedOrigins) ? allowedOrigins : []).filter(Boolean));
 
             function receiveMessage(event) {
-                if (!(event && event.data) || !allowedSources.has(event.source) ||
-                        !origins.has(event.origin)) {
+                if (!adapter.active() || !wrapper || !event || !origins.has(event.origin) ||
+                        !Array.from(wrapper.querySelectorAll("iframe")).some(frame => frame.contentWindow === event.source)) {
                     return;
                 }
-
-                if (event.data.origem === "OTTFLIX-player") {
-                    if (identifiers.has(event.data.identifier)) {
-                        if (["progress", "play", "pause", "ended"].includes(event.data.name)) {
-                            if (totalDuration) {
-                                player_create._internal_saveprogress(event.data.currentTime, totalDuration, event.data.name);
-                            } else {
-                                player_create._internal_saveprogress(event.data.currentTime, event.data.duration, event.data.name);
-                            }
-                        }
-                    }
+                const sample = timeline(event.data);
+                if (!sample) {
+                    return;
                 }
+                if (previous !== null && sample.identifier !== previous) {
+                    events.stop();
+                    events = Progress.messageEvents(adapter);
+                }
+                previous = sample.identifier;
+                events.receive(sample.time, sample.duration, sample.event, sample.rate);
             }
 
             window.addEventListener("message", receiveMessage);
             player_create._cleanup_when_removed(elementId, function() {
                 window.removeEventListener("message", receiveMessage);
+                events.stop();
             });
         },
 
         youtube: function (view_id, start_currenttime, elementId, videoid, playersize, showcontrols, autoplay, markerConfig) {
             player_create._internal_view_id = view_id;
 
+            const adapter = player_create._progress_adapter(view_id);
+            const events = Progress.messageEvents(adapter);
             var playerVars = {
                 rel: 0,
                 controls: showcontrols,
@@ -434,13 +400,13 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             var markerInterval = null;
             var onYoutubeSeek = function(event) {
                 if (player && player.seekTo) {
-                    player_create._internal_reset_sample();
+                    events.reset();
                     player.seekTo(event.detail.goCurrentTime);
                 }
             };
             var markerController = player_create._markers_create(elementId, markerConfig, function(time) {
                 if (player && player.seekTo) {
-                    player_create._internal_reset_sample();
+                    events.reset();
                     player.seekTo(time, true);
                     return true;
                 }
@@ -450,6 +416,9 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             });
 
             var showApiError = function() {
+                if (!adapter.active() || !document.getElementById(elementId)) {
+                    return;
+                }
                 var html =
                     `<div class="alert alert-danger">
                         Error loading the YouTube iframe API.
@@ -458,6 +427,10 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             };
 
             var initPlayer = function() {
+                if (!adapter.active() || !document.getElementById(elementId)) {
+                    markerController.stop();
+                    return;
+                }
                 if (!(window.YT && window.YT.Player)) {
                     showApiError();
                     return;
@@ -470,6 +443,9 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                     playerVars: playerVars,
                     events: {
                         "onReady": function () {
+                            if (!adapter.active()) {
+                                return;
+                            }
                             var sizes = playersize.split("x");
 
                             if (sizes && sizes[1]) {
@@ -486,28 +462,46 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                             }
                         },
                         "onStateChange": function(event) {
-                            var playing = window.YT && event.data === window.YT.PlayerState.PLAYING;
-                            if (playing && !progressInterval) {
-                                player_create._internal_saveprogress(player.getCurrentTime(), player.getDuration(), "play",
-                                    player.getPlaybackRate ? player.getPlaybackRate() : 1);
+                            if (!adapter.active() || !player) {
+                                return;
+                            }
+                            const state = window.YT.PlayerState;
+                            const rate = () => player.getPlaybackRate ? player.getPlaybackRate() : 1;
+                            const report = (name, allow) => {
+                                const time = player.getCurrentTime();
+                                events.receive(time, player.getDuration(), name, rate(), allow &&
+                                    markerController.mayReport(time, name === "play" || name === "progress"));
+                            };
+                            if (event.data === state.PLAYING && progressInterval === null) {
+                                report("play", true);
                                 progressInterval = window.setInterval(function() {
-                                    if (markerController.mayReport(player.getCurrentTime(), true)) {
-                                        player_create._internal_saveprogress(player.getCurrentTime(), player.getDuration(), "progress",
-                                            player.getPlaybackRate ? player.getPlaybackRate() : 1);
+                                    if (adapter.active()) {
+                                        report("progress", true);
                                     }
                                 }, 1000);
-                            } else if (!playing && progressInterval) {
+                            } else if (event.data !== state.PLAYING) {
+                                if (progressInterval !== null) {
+                                    window.clearInterval(progressInterval);
+                                    progressInterval = null;
+                                    report(event.data === state.ENDED ? "ended" : "pause", event.data !== state.BUFFERING);
+                                } else if (event.data === state.ENDED) {
+                                    report("ended", true);
+                                }
+                            }
+                        },
+                        "onError": function() {
+                            if (progressInterval !== null) {
                                 window.clearInterval(progressInterval);
                                 progressInterval = null;
-                                if (markerController.mayReport(player.getCurrentTime(), false)) {
-                                    player_create._internal_saveprogress(player.getCurrentTime(), player.getDuration(),
-                                        event.data === window.YT.PlayerState.ENDED ? "ended" : "pause",
-                                        player.getPlaybackRate ? player.getPlaybackRate() : 1);
-                                }
-                            } else if (window.YT && event.data === window.YT.PlayerState.ENDED &&
-                                    markerController.mayReport(player.getDuration(), false)) {
-                                player_create._internal_saveprogress(player.getDuration(), player.getDuration(), "ended",
-                                    player.getPlaybackRate ? player.getPlaybackRate() : 1);
+                            }
+                            events.stop();
+                        },
+                        "onPlaybackRateChange": function(event) {
+                            events.receive(null, null, "ratechange", event.data);
+                            if (adapter.active() && progressInterval !== null) {
+                                const time = player.getCurrentTime();
+                                events.receive(time, player.getDuration(), "progress", event.data,
+                                    markerController.mayReport(time, true));
                             }
                         }
                     }
@@ -521,6 +515,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                     if (markerInterval !== null) {
                         window.clearInterval(markerInterval);
                     }
+                    events.stop();
                     markerController.stop();
                     if (player && player.destroy) {
                         player.destroy();
@@ -549,10 +544,10 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             var speed = $element.attr("data-speed");
 
             var embedparameters = "";
-            if (showcontrols) {
+            if (showcontrols === "1") {
                 embedparameters += "controls ";
             }
-            if (autoplay) {
+            if (autoplay === "true") {
                 embedparameters += "autoplay ";
             }
 
@@ -565,10 +560,9 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                 controls: controls.split(","),
                 tooltips: {controls: showcontrols, seek: showcontrols},
                 settings: ["speed", "loop"],
-                autoplay: !!autoplay,
+                autoplay: autoplay === "true",
                 storage: {enabled: true, key: "id-" + view_id},
                 speed: {selected: speed.length > 3, options: speed.split(",")},
-                seekTime: parseInt(start_currenttime) ? parseInt(start_currenttime) : 0,
                 markers: {
                     enabled: player_create._markers_points(markerConfig).length > 0,
                     points: player_create._markers_points(markerConfig),
@@ -583,55 +577,19 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                 canSeek: showcontrols === "1" && config.controls.includes("progress"),
                 seek: Captions.seek, settle: Captions.settleSeek
             });
-            player.on("ready", function () {
-                if (start_currenttime) {
-                    player.currentTime = parseInt(start_currenttime);
-                    setTimeout(function () {
-                        player.currentTime = parseInt(start_currenttime);
-                    }, 1000);
-
-                    if (!autoplay) {
-                        player.pause();
-                    }
-                }
-            });
-
-            var onAudioSeek = function(event) {
-                player.currentTime = event.detail.goCurrentTime;
-            };
+            const restore = Progress.restorePosition(media, start_currenttime);
+            const onAudioSeek = event => { player.currentTime = event.detail.goCurrentTime; };
             document.addEventListener("setCurrentTime", onAudioSeek);
-
-            var onAudioProgress = player_create._throttle(function() {
-                if (media.paused || media.seeking || !Captions.mayReport(media)) {
-                    return;
-                }
-                player_create._internal_saveprogress(player.currentTime, player.duration, "progress", media.playbackRate);
-            }, 750);
-            player.on("timeupdate", onAudioProgress);
-            const audioLifecycle = event => {
-                if (!media.seeking && (event.type === "play" || Captions.mayReport(media))) {
-                    player_create._internal_saveprogress(media.currentTime, media.duration, event.type, media.playbackRate);
-                }
-            };
-            ["play", "pause", "ended"].forEach(event => media.addEventListener(event, audioLifecycle));
-            media.addEventListener("seeking", player_create._internal_reset_sample);
-            const audioSeeked = () => player_create._internal_reset_sample(media.currentTime);
-            const audioRate = () => {
-                if (!media.paused && !media.seeking) {
-                    player_create._internal_saveprogress(media.currentTime, media.duration, "progress", media.playbackRate);
-                }
-            };
-            media.addEventListener("seeked", audioSeeked);
-            media.addEventListener("ratechange", audioRate);
+            const tracking = Progress.bindMedia(media, Object.assign(player_create._progress_adapter(view_id), {
+                mayReport: () => Captions.mayReport(media)
+            }));
             player_create._cleanup_when_removed(elementId, function() {
                 document.removeEventListener("setCurrentTime", onAudioSeek);
-                player.off("timeupdate", onAudioProgress);
-                ["play", "pause", "ended"].forEach(event => media.removeEventListener(event, audioLifecycle));
-                media.removeEventListener("seeking", player_create._internal_reset_sample);
-                media.removeEventListener("seeked", audioSeeked);
-                media.removeEventListener("ratechange", audioRate);
+                tracking.stop();
+                restore();
                 captionController.stop();
                 markerController.stop();
+                player.destroy();
             });
         },
 
@@ -650,7 +608,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             let player = null;
             let mode = "unknown";
             let disposed = false;
-            let played = false;
+            let tracking = null;
             let marker = null;
             let captionController = null;
             const map = document.getElementById("map-visualization");
@@ -658,6 +616,9 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
 
             const updateMode = function(value) {
                 mode = value;
+                if (value !== "vod" && tracking) {
+                    tracking.suspend();
+                }
                 if (marker) {
                     marker.setAvailable(value === "vod");
                 }
@@ -677,6 +638,9 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                 resume: resume,
                 mode: updateMode,
                 error: function(key) {
+                    if (tracking) {
+                        tracking.stop();
+                    }
                     if (marker) {
                         marker.stop();
                         marker = null;
@@ -738,20 +702,10 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                 }
             });
 
-            const onPlaying = function() {
-                played = true;
-                if (controller.validPosition(video.currentTime, video.duration)) {
-                    player_create._internal_saveprogress(video.currentTime, video.duration, "play", video.playbackRate);
-                }
-            };
-            const progress = function(event) {
-                if (!disposed && played && !video.seeking &&
-                        (event.type !== "timeupdate" || !video.paused) &&
-                        player_create._internal_view_id === viewId &&
-                        controller.validPosition(video.currentTime, video.duration) && Captions.mayReport(video)) {
-                    player_create._internal_saveprogress(video.currentTime, video.duration, event.type === "timeupdate" ? "progress" : event.type, video.playbackRate);
-                }
-            };
+            tracking = Progress.bindMedia(video, Object.assign(player_create._progress_adapter(viewId), {
+                validPosition: controller.validPosition,
+                mayReport: () => Captions.mayReport(video)
+            }));
             const seek = function(event) {
                 if (mode === "vod" && player_create._internal_view_id === viewId &&
                         Number.isFinite(event.detail.goCurrentTime)) {
@@ -763,27 +717,12 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                     player_create._internal_resize(video.videoWidth, video.videoHeight);
                 }
             };
-            video.addEventListener("playing", onPlaying);
-            video.addEventListener("timeupdate", progress);
-            video.addEventListener("ended", progress);
-            video.addEventListener("pause", progress);
-            video.addEventListener("seeking", player_create._internal_reset_sample);
-            const hlsSeeked = () => player_create._internal_reset_sample(video.currentTime);
-            const hlsRate = () => progress({type: "timeupdate"});
-            video.addEventListener("seeked", hlsSeeked);
-            video.addEventListener("ratechange", hlsRate);
             video.addEventListener("loadedmetadata", resize);
             document.addEventListener("setCurrentTime", seek);
             player_create._cleanup_when_removed(elementId, function() {
                 disposed = true;
                 document.removeEventListener("setCurrentTime", seek);
-                video.removeEventListener("playing", onPlaying);
-                video.removeEventListener("timeupdate", progress);
-                video.removeEventListener("ended", progress);
-                video.removeEventListener("pause", progress);
-                video.removeEventListener("seeking", player_create._internal_reset_sample);
-                video.removeEventListener("seeked", hlsSeeked);
-                video.removeEventListener("ratechange", hlsRate);
+                tracking.stop();
                 video.removeEventListener("loadedmetadata", resize);
                 if (captionController) {
                     captionController.stop();
@@ -814,10 +753,10 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             const speed = $element.attr("data-speed");
 
             var embedparameters = "";
-            if (showcontrols) {
+            if (showcontrols === "1") {
                 embedparameters += "controls ";
             }
-            if (autoplay == "true") {
+            if (autoplay === "true") {
                 embedparameters += "autoplay ";
             }
 
@@ -827,13 +766,12 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
 
             const config = {
                 controls: controls.split(","),
-                autoplay: !!autoplay,
+                autoplay: autoplay === "true",
                 tooltips: {controls: showcontrols, seek: showcontrols},
                 settings: ["captions", "speed", "loop"],
                 captions: {update: true},
                 storage: {enabled: true, key: "id-" + view_id},
                 speed: {selected: speed.length > 3, options: speed.split(",")},
-                seekTime: parseInt(start_currenttime) ? parseInt(start_currenttime) : 0,
                 markers: {
                     enabled: player_create._markers_points(markerConfig).length > 0,
                     points: player_create._markers_points(markerConfig),
@@ -846,58 +784,24 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                     canSeek: showcontrols === "1" && config.controls.includes("progress"),
                     seek: Captions.seek, settle: Captions.settleSeek
                 });
-                player.on("ready", function () {
-                    if (start_currenttime) {
-                        player.currentTime = parseInt(start_currenttime);
-                        setTimeout(function () {
-                            player.currentTime = parseInt(start_currenttime);
-                        }, 1000);
-
-                        if (!autoplay) {
-                            player.pause();
-                        }
-                    }
+                const restore = Progress.restorePosition(video, start_currenttime);
+                player.on("ready", function() {
                     player_create._internal_resize(16, 9);
                 });
-
-                var onVideoSeek = function(event) {
-                    player.currentTime = event.detail.goCurrentTime;
-                };
+                const onVideoSeek = event => { player.currentTime = event.detail.goCurrentTime; };
                 document.addEventListener("setCurrentTime", onVideoSeek);
-
-                var onVideoProgress = player_create._throttle(function() {
-                    if (video.paused || video.seeking || !Captions.mayReport(video)) {
-                        return;
-                    }
-                    player_create._internal_saveprogress(player.currentTime, player.duration, "progress", video.playbackRate);
-                }, 750);
-                player.on("timeupdate", onVideoProgress);
-                const videoLifecycle = event => {
-                    if (!video.seeking && (event.type === "play" || Captions.mayReport(video))) {
-                        player_create._internal_saveprogress(video.currentTime, video.duration, event.type, video.playbackRate);
-                    }
-                };
-                ["play", "pause", "ended"].forEach(event => video.addEventListener(event, videoLifecycle));
-                video.addEventListener("seeking", player_create._internal_reset_sample);
-                const videoSeeked = () => player_create._internal_reset_sample(video.currentTime);
-                const videoRate = () => {
-                    if (!video.paused && !video.seeking) {
-                        player_create._internal_saveprogress(video.currentTime, video.duration, "progress", video.playbackRate);
-                    }
-                };
-                video.addEventListener("seeked", videoSeeked);
-                video.addEventListener("ratechange", videoRate);
+                const tracking = Progress.bindMedia(video, Object.assign(player_create._progress_adapter(view_id), {
+                    mayReport: () => Captions.mayReport(video)
+                }));
                 player_create._cleanup_when_removed(elementId, function() {
                     document.removeEventListener("setCurrentTime", onVideoSeek);
-                    player.off("timeupdate", onVideoProgress);
-                    ["play", "pause", "ended"].forEach(event => video.removeEventListener(event, videoLifecycle));
-                    video.removeEventListener("seeking", player_create._internal_reset_sample);
-                    video.removeEventListener("seeked", videoSeeked);
-                    video.removeEventListener("ratechange", videoRate);
+                    tracking.stop();
+                    restore();
                     markerController.stop();
                     if (captionController) {
                         captionController.stop();
                     }
+                    player.destroy();
                 });
             }
 
@@ -918,73 +822,34 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             player_create._internal_view_id = view_id;
 
             const iframe = document.getElementById(elementId);
+            if (!iframe) {
+                return;
+            }
             const player = new Vimeo.Player(iframe);
-            const markerController = player_create._markers_create(elementId, markerConfig, function(time) {
-                return player.setCurrentTime(time);
-            });
-            let markerPlaying = false;
-            let playbackRate = 1;
-            const markerRate = data => { playbackRate = data.playbackRate || 1; };
-            const markerPlay = data => {
-                markerPlaying = true;
-                player_create._internal_saveprogress(data.seconds, data.duration, "play", playbackRate);
-            };
-            const markerPause = data => {
-                markerPlaying = false;
-                player_create._internal_saveprogress(data.seconds, data.duration, "pause", playbackRate);
-            };
-            const markerSeek = data => {
-                player_create._internal_reset_sample(data.seconds);
-                markerUpdate(data);
-            };
-            const markerUpdate = data => markerController.update(data.seconds, data.duration);
-            player.on("play", markerPlay);
-            player.on("playbackratechange", markerRate);
-            player.on("pause", markerPause);
-            player.on("seeked", markerSeek);
-            player.on("timeupdate", markerUpdate);
+            const adapter = player_create._progress_adapter(view_id);
+            let tracking;
+            const markerController = player_create._markers_create(elementId, markerConfig, time => tracking.seek(time));
+            tracking = Progress.bindVimeo(player, adapter, markerController);
             Promise.all([player.getCurrentTime(), player.getDuration()]).then(values => {
-                markerController.update(values[0], values[1]);
-            }).catch(function() {});
+                if (adapter.active()) {
+                    markerController.update(values[0], values[1]);
+                }
+            }).catch(() => {});
 
-            if (start_currenttime) {
-                player.setCurrentTime(start_currenttime);
+            if (start_currenttime > 0) {
+                tracking.seek(start_currenttime).catch(() => {});
             }
 
-            var onVimeoSeek = function(event) {
-                player.setCurrentTime(event.detail.goCurrentTime);
-            };
+            const onVimeoSeek = event => tracking.seek(event.detail.goCurrentTime).catch(() => {});
             document.addEventListener("setCurrentTime", onVimeoSeek);
-
-            Promise.all([player.getVideoWidth(), player.getVideoHeight()]).then(function (dimensions) {
-                const width = dimensions[0];
-                const height = dimensions[1];
-
-                player_create._internal_resize(width, height);
-            });
-
-            var onVimeoProgress = player_create._throttle(function(data) {
-                if (markerController.mayReport(data.seconds, markerPlaying)) {
-                    player_create._internal_saveprogress(data.seconds, data.duration, "progress", playbackRate);
+            Promise.all([player.getVideoWidth(), player.getVideoHeight()]).then(dimensions => {
+                if (adapter.active()) {
+                    player_create._internal_resize(dimensions[0], dimensions[1]);
                 }
-            }, 750);
-            var onVimeoEnded = function(data) {
-                markerPlaying = false;
-                if (markerController.mayReport(data.duration, false)) {
-                    player_create._internal_saveprogress(data.duration, data.duration, "ended", playbackRate);
-                }
-            };
-            player.on("timeupdate", onVimeoProgress);
-            player.on("ended", onVimeoEnded);
+            }).catch(() => {});
             player_create._cleanup_when_removed(elementId, function() {
                 document.removeEventListener("setCurrentTime", onVimeoSeek);
-                player.off("timeupdate", onVimeoProgress);
-                player.off("ended", onVimeoEnded);
-                player.off("play", markerPlay);
-                player.off("playbackratechange", markerRate);
-                player.off("pause", markerPause);
-                player.off("seeked", markerSeek);
-                player.off("timeupdate", markerUpdate);
+                tracking.stop();
                 markerController.stop();
             });
         },
@@ -1016,53 +881,43 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                 player_create._internal_resize(16, 9);
             }
 
-            var iframe = document.getElementById(elementId);
-            var markerController = player_create._markers_create(elementId, markerConfig, function(time) {
-                if (iframe && iframe.contentWindow && trustedOrigin) {
-                    iframe.contentWindow.postMessage({
-                        type: "player:seekTo",
-                        currentTime: time
-                    }, trustedOrigin);
+            const iframe = document.getElementById(elementId);
+            if (!iframe || !trustedOrigin) {
+                return;
+            }
+            const adapter = player_create._progress_adapter(view_id);
+            const events = Progress.messageEvents(adapter);
+            function seek(time) {
+                if (!adapter.active() || !iframe.contentWindow) {
+                    return false;
                 }
-            });
-
-            // Allow the progress map to seek inside the embedded player.
-            var onEmbedSeek = function(event) {
-                if (iframe && iframe.contentWindow && trustedOrigin) {
-                    iframe.contentWindow.postMessage({
-                        type: "player:seekTo",
-                        currentTime: event.detail.goCurrentTime
-                    }, trustedOrigin);
-                }
-            };
+                events.reset();
+                iframe.contentWindow.postMessage({type: "player:seekTo", currentTime: time}, trustedOrigin);
+                return true;
+            }
+            const markerController = player_create._markers_create(elementId, markerConfig, seek);
+            const onEmbedSeek = event => seek(event.detail.goCurrentTime);
             document.addEventListener("setCurrentTime", onEmbedSeek);
-
-            // Listen for progress and dimension messages from embedded player iframe.
-            var receiveEmbedMessage = function(event) {
-                if (!trustedOrigin || event.source !== iframe.contentWindow || event.origin !== trustedOrigin) {
+            function receiveEmbedMessage(event) {
+                if (!adapter.active() || event.source !== iframe.contentWindow || event.origin !== trustedOrigin ||
+                        !event.data || event.data.origem !== "supervideo-embed") {
                     return;
                 }
-                if (event.data && event.data.origem === "supervideo-embed") {
-                    if (event.data.name === "dimensions" && event.data.width && event.data.height) {
-                        player_create._internal_resize(event.data.width, event.data.height);
-                    }
-                    if (["progress", "play", "pause", "ended"].includes(event.data.name)) {
-                        var ct = event.data.currentTime;
-                        var dur = event.data.duration;
-
-                        if (dur > 0) {
-                            markerController.update(ct, dur);
-                            if (markerController.mayReport(Number(ct), event.data.name === "progress" || event.data.name === "play")) {
-                                player_create._internal_saveprogress(ct, dur, event.data.name);
-                            }
-                        }
-                    }
+                const data = event.data;
+                if (data.name === "dimensions" && data.width && data.height) {
+                    player_create._internal_resize(data.width, data.height);
                 }
-            };
+                if (["progress", "play", "pause", "ended", "seeking", "seeked"].includes(data.name)) {
+                    markerController.update(Number(data.currentTime), Number(data.duration));
+                    events.receive(data.currentTime, data.duration, data.name, data.playbackRate ?? data.rate,
+                        markerController.mayReport(Number(data.currentTime), data.name === "progress" || data.name === "play"));
+                }
+            }
             window.addEventListener("message", receiveEmbedMessage);
             player_create._cleanup_when_removed(elementId, function() {
                 document.removeEventListener("setCurrentTime", onEmbedSeek);
                 window.removeEventListener("message", receiveEmbedMessage);
+                events.stop();
                 markerController.stop();
             });
         },
@@ -1072,36 +927,35 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
 
             player_create._internal_view_id = view_id;
 
-            var duration = false;
-            const iframe = document.getElementById(elementId).contentWindow;
-            const markerController = player_create._markers_create(elementId, markerConfig, function(time) {
-                iframe.postMessage({type: 'currentTime', parameter: time}, trustedOrigin);
-            });
-            const receivePandaMessage = (event) => {
-                if (!trustedOrigin || event.source !== iframe || event.origin !== trustedOrigin) {
-                    return;
+            const element = document.getElementById(elementId);
+            if (!element || !trustedOrigin) {
+                return;
+            }
+            const adapter = player_create._progress_adapter(view_id);
+            const seek = time => {
+                if (!adapter.active() || !element.contentWindow) {
+                    return false;
                 }
-                const {data} = event;
-
-                if (data.message === 'panda_allData') {
-                    duration = data.playerData.duration
-                } else if (['panda_timeupdate', 'panda_play', 'panda_pause', 'panda_ended'].includes(data.message)) {
-                    if (duration) {
-                        markerController.update(data.currentTime, duration);
-                        if (markerController.mayReport(Number(data.currentTime), data.message === "panda_timeupdate" || data.message === "panda_play")) {
-                            player_create._internal_saveprogress(data.currentTime, duration,
-                                data.message === "panda_timeupdate" ? "progress" : data.message.slice(6));
-                        }
-                    }
+                element.contentWindow.postMessage({type: "currentTime", parameter: time}, trustedOrigin);
+                return true;
+            };
+            let tracking;
+            const markerController = player_create._markers_create(elementId, markerConfig, time => tracking.seek(time));
+            tracking = Progress.bindPanda(adapter, seek, currenttime, markerController);
+            const receivePandaMessage = event => {
+                if (adapter.active() && event.source === element.contentWindow && event.origin === trustedOrigin) {
+                    tracking.receive(event.data);
                 }
             };
+            const onPandaSeek = event => tracking.seek(event.detail.goCurrentTime);
+            document.addEventListener("setCurrentTime", onPandaSeek);
             window.addEventListener("message", receivePandaMessage, false);
             player_create._cleanup_when_removed(elementId, function() {
+                document.removeEventListener("setCurrentTime", onPandaSeek);
                 window.removeEventListener("message", receivePandaMessage, false);
+                tracking.stop();
                 markerController.stop();
             });
-
-            iframe.postMessage({type: 'currentTime', parameter: currenttime}, trustedOrigin);
         },
 
         _error_load: function (elementId) {
@@ -1235,40 +1089,74 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             }
             player_create._internal_tracker = null;
             player_create._internal_map_created = false;
+            $("#map-visualization .map, #map-visualization .clique").empty();
             player_create._internal_config = {key: key, interval: interval, map: JSON.parse(map || "{}")};
             if (!player_create._internal_pagehide) {
-                player_create._internal_pagehide = () => {
+                player_create._internal_pagehide = event => {
                     if (player_create._internal_tracker) {
-                        player_create._internal_tracker.close();
+                        if (event.persisted) {
+                            player_create._internal_tracker.suspend();
+                        } else {
+                            player_create._internal_tracker.close();
+                        }
                     }
                 };
                 window.addEventListener("pagehide", player_create._internal_pagehide);
             }
         },
 
-        _internal_saveprogress: function(currenttime, duration, event = "progress", rate = 1) {
+        _internal_saveprogress: function(currenttime, duration, event = "progress", rate = 1, observedAt = Date.now()) {
             if (!player_create._internal_config || !Number.isFinite(Number(duration)) || duration < 1) {
                 return;
             }
             if (!player_create._internal_tracker) {
                 const config = player_create._internal_config;
+                let errorNotified = false;
                 player_create._internal_tracker = Progress.create({
                     key: config.key,
                     interval: config.interval,
                     map: config.map,
                     viewid: player_create._internal_view_id,
                     send: payload => Ajax.call([{methodname: "mod_supervideo_progress_save", args: payload}])[0],
-                    change: (map, percent, time, total) => player_create._internal_showprogress(map, percent, time, total),
+                    change: (map, percent, time, total) => {
+                        if (player_create._internal_config === config) {
+                            player_create._internal_showprogress(map, percent, time, total);
+                        }
+                    },
                     confirm: (result, payload) => {
-                        if (payload.event === "pause" || payload.event === "ended") {
+                        errorNotified = false;
+                        if (player_create._internal_config === config && (payload.event === "pause" || payload.event === "ended")) {
                             player_create._internal_showprogress(JSON.parse(result.map), result.percent,
                                 payload.currenttime, payload.duration);
                         }
                     },
-                    error: error => Notification.exception(error)
+                    error: error => {
+                        if (!errorNotified && player_create._internal_config === config) {
+                            errorNotified = true;
+                            Notification.exception(error);
+                        }
+                    }
                 });
             }
-            player_create._internal_tracker.observe(currenttime, duration, event, rate);
+            player_create._internal_tracker.observe(currenttime, duration, event, rate, observedAt);
+        },
+
+        _progress_adapter: function(viewid) {
+            const config = player_create._internal_config;
+            const active = () => config === player_create._internal_config && viewid === player_create._internal_view_id;
+            return {
+                active: active,
+                observe: (time, duration, event, rate, observedAt) => {
+                    if (active()) {
+                        player_create._internal_saveprogress(time, duration, event, rate, observedAt);
+                    }
+                },
+                discontinuity: time => {
+                    if (active()) {
+                        player_create._internal_reset_sample(time);
+                    }
+                }
+            };
         },
 
         _internal_reset_sample: function(time) {
