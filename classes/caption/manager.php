@@ -181,8 +181,8 @@ final class manager {
         }
         $enabled = !empty($activity->transcriptenabled) || in_array($activity->origem, repository::EXTERNAL_SOURCES, true);
         $DB->set_field("supervideo", "transcriptenabled", $enabled ? 1 : 0, ["id" => $activity->id]);
-        $DB->set_field("supervideo", "transcriptdownload",
-            $enabled && !empty($activity->transcriptdownload) ? 1 : 0, ["id" => $activity->id]);
+        $download = $enabled && !empty($activity->transcriptdownload);
+        $DB->set_field("supervideo", "transcriptdownload", $download ? 1 : 0, ["id" => $activity->id]);
         $transaction->allow_commit();
     }
 }

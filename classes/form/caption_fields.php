@@ -74,8 +74,8 @@ final class caption_fields {
             $form->addElement("text", "captionurl[$index]", get_string("captionurl", "mod_supervideo"), ["size" => 60]);
             $form->setType("captionurl[$index]", PARAM_RAW_TRIMMED);
             // Moodle does not know the .srt extension and would refuse it, so the file itself is checked on submit.
-            $form->addElement("filepicker", "captiondraft[$index]", get_string("captionfile", "mod_supervideo"), null,
-                ["accepted_types" => "*", "maxbytes" => validator::MAX_BYTES]);
+            $options = ["accepted_types" => "*", "maxbytes" => validator::MAX_BYTES];
+            $form->addElement("filepicker", "captiondraft[$index]", get_string("captionfile", "mod_supervideo"), null, $options);
             $form->hideIf("captiondraft[$index]", "captionsource[$index]", "neq", "file");
             $form->hideIf("captionurl[$index]", "captionsource[$index]", "neq", "url");
             $form->addElement("text", "captionorder[$index]", get_string("captionorder", "mod_supervideo"), ["size" => 4]);

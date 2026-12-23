@@ -148,6 +148,9 @@ final class repository {
                 "itemid" => $id,
                 "filepath" => "/",
                 "filename" => pathinfo($name, PATHINFO_FILENAME) . ".vtt",
+                "userid" => $file->get_userid(),
+                "author" => $file->get_author(),
+                "license" => $file->get_license(),
             ], validator::srt_to_webvtt($file->get_content()));
             $file->delete();
         }

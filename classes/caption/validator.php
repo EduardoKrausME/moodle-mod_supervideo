@@ -169,6 +169,9 @@ final class validator {
             // Positioning codes ({\an8}) and font tags are SubRip extensions without a WebVTT equivalent.
             $payload = preg_replace('/\{\\\\[^}]*\}|<\/?font[^>]*>/i', "", implode("\n", $cue["lines"]));
             $payload = trim(preg_replace('/\n\s*\n/', "\n", str_replace("-->", "->", $payload)));
+            // SubRip text is literal except for simple formatting tags; in WebVTT a bare "<" would swallow what follows.
+            $payload = preg_replace('/&(?!(?:amp|lt|gt|quot|nbsp|#\d+|#x[0-9a-f]+);)/i', "&amp;", $payload);
+            $payload = preg_replace('/<(?!\/?[biu]>)/i', "&lt;", $payload);
             // Timestamps have a fixed width, so they can be compared as text.
             if ($payload !== "" && strcmp($cue["end"], $cue["start"]) > 0) {
                 $output .= "\n{$cue["start"]} --> {$cue["end"]}\n{$payload}\n";
@@ -203,8 +206,8 @@ final class validator {
         }
         $file = reset($files);
         $extension = strtolower(pathinfo($file->get_filename(), PATHINFO_EXTENSION));
-        if ($file->get_filesize() > self::MAX_BYTES || $file->get_filepath() !== "/" ||
-                !in_array($extension, ["vtt", "srt"], true)) {
+        $validtype = in_array($extension, ["vtt", "srt"], true);
+        if ($file->get_filesize() > self::MAX_BYTES || $file->get_filepath() !== "/" || !$validtype) {
             throw new InvalidArgumentException("caption_invalidfile");
         }
         if ($extension === "srt") {

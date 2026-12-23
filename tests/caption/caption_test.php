@@ -91,7 +91,18 @@ final class caption_test extends advanced_testcase {
             "0001:00:00.000 --> 0001:00:01.000\n<i>last</i>\n42\n",
             validator::srt_to_webvtt($srt)
         );
-        foreach (["", "text only", "1\n00:00:05,000 --> 00:00:04,000\nwrong\n", "1\n00:00:01,000 --> 00:00:02,000\n\xb9\n"] as $bad) {
+        $literal = "1\n00:00:01,000 --> 00:00:02,000\n<b>x < 5</b> & R&amp;D <100 zł> netto\n";
+        $this->assertSame(
+            "WEBVTT\n\n0000:00:01.000 --> 0000:00:02.000\n<b>x &lt; 5</b> &amp; R&amp;D &lt;100 zł> netto\n",
+            validator::srt_to_webvtt($literal)
+        );
+        $invalid = [
+            "",
+            "text only",
+            "1\n00:00:05,000 --> 00:00:04,000\nwrong\n",
+            "1\n00:00:01,000 --> 00:00:02,000\n\xb9\n",
+        ];
+        foreach ($invalid as $bad) {
             try {
                 validator::srt_to_webvtt($bad);
                 $this->fail("Invalid caption accepted");
