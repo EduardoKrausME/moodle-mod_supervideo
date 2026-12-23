@@ -4,6 +4,7 @@ This changelog records verified changes between consecutive published GitHub rel
 
 ## Unreleased (3.4.4)
 
+- Keep the player area in the shape of the video: no black bars or cut-off controls for Vimeo, and the size follows the page when a drawer opens.
 - Batch watched segments at a configurable interval (default 10 seconds), and flush on playback start, pause and end.
 - Validate a server-issued progress key against the authenticated viewing record and bound new progress by elapsed playback time; keep unconfirmed segments pending and merge under a Moodle lock (#115).
 
