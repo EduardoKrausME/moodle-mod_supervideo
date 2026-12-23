@@ -1036,34 +1036,14 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             }
             maxHeight = Math.max(1, maxHeight);
 
-            var $parent = $supervideoArea.parent();
-            var availableWidth = $parent.width() || $supervideoArea.width();
-
-            if (!availableWidth || availableWidth <= 0) {
-                return;
-            }
-
-            var finalWidth = availableWidth;
-            var finalHeight;
-
             // Used by Drive when the requested size is a fixed 640px height.
             var fixedHeightMode = mediaWidth === 100 && mediaHeight === 640;
 
-            if (fixedHeightMode) {
-                finalHeight = Math.min(mediaHeight, maxHeight);
-            } else {
-                finalHeight = finalWidth * mediaHeight / mediaWidth;
-
-                // The player can NEVER be taller than the visible area.
-                if (finalHeight > maxHeight) {
-                    finalHeight = maxHeight;
-                    finalWidth = finalHeight * mediaWidth / mediaHeight;
-                }
-            }
-
+            // The area always has the shape of the video, so the player adds no black bars and hides no controls.
+            // It follows its container (e.g. when a drawer opens), but can NEVER be taller than the visible area.
             $supervideoArea.css({
-                "width": finalWidth,
-                "height": finalHeight,
+                "width": fixedHeightMode ? "100%" : `min(100%, ${maxHeight * mediaWidth / mediaHeight}px)`,
+                "height": fixedHeightMode ? Math.min(mediaHeight, maxHeight) : "auto",
                 "max-height": maxHeight,
                 "padding-bottom": 0,
                 "margin-left": "auto",
