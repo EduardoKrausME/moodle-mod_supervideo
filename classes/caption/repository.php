@@ -32,6 +32,11 @@ use stored_file;
  * Caption records and associated files.
  */
 final class repository {
+    /** @var string[] Sources played by the provider's own iframe, where only a transcript can be shown. */
+    public const EXTERNAL_SOURCES = ["youtube", "vimeo"];
+    /** @var string[] Sources which may own caption tracks. */
+    public const SOURCES = ["upload", "link", "youtube", "vimeo"];
+
     /**
      * Return ordered activity-owned tracks.
      *
@@ -58,7 +63,7 @@ final class repository {
         }
         $record = $DB->get_record("supervideo_caption", ["id" => $id, "supervideoid" => $cm->instance, "source" => "file"]);
         $activity = $DB->get_record("supervideo", ["id" => $cm->instance], "id, origem");
-        if (!$record || !$activity || !in_array($activity->origem, ["upload", "link"], true)) {
+        if (!$record || !$activity || !in_array($activity->origem, self::SOURCES, true)) {
             return null;
         }
         $files = get_file_storage()->get_area_files($context->id, "mod_supervideo", "captions", $id, "id", false);
@@ -87,7 +92,7 @@ final class repository {
      */
     public static function playback($activity, context_module $context): array {
         $tracks = [];
-        if (in_array($activity->origem, ["upload", "link"], true)) {
+        if (in_array($activity->origem, self::SOURCES, true)) {
             foreach (self::all((int)$activity->id) as $record) {
                 $url = $record->url ?? "";
                 if ($record->source === "file") {
@@ -113,11 +118,39 @@ final class repository {
                 ];
             }
         }
+        // A provider iframe cannot render the tracks itself, so configuring one always means showing the transcript.
+        $enabled = !empty($tracks) &&
+            (!empty($activity->transcriptenabled) || in_array($activity->origem, self::EXTERNAL_SOURCES, true));
         return [
             "tracks" => $tracks,
-            "enabled" => !empty($activity->transcriptenabled) && !empty($tracks),
-            "download" => !empty($activity->transcriptenabled) && !empty($activity->transcriptdownload) && !empty($tracks),
+            "enabled" => $enabled,
+            "download" => $enabled && !empty($activity->transcriptdownload),
         ];
+    }
+
+    /**
+     * Replace a saved SubRip file with its WebVTT equivalent, the only format used for playback.
+     *
+     * @param context_module $context Module context.
+     * @param int $id Caption id.
+     */
+    public static function convert_srt(context_module $context, int $id): void {
+        $fs = get_file_storage();
+        foreach ($fs->get_area_files($context->id, "mod_supervideo", "captions", $id, "id", false) as $file) {
+            $name = $file->get_filename();
+            if (strtolower(pathinfo($name, PATHINFO_EXTENSION)) !== "srt") {
+                continue;
+            }
+            $fs->create_file_from_string([
+                "contextid" => $context->id,
+                "component" => "mod_supervideo",
+                "filearea" => "captions",
+                "itemid" => $id,
+                "filepath" => "/",
+                "filename" => pathinfo($name, PATHINFO_FILENAME) . ".vtt",
+            ], validator::srt_to_webvtt($file->get_content()));
+            $file->delete();
+        }
     }
 
     /**

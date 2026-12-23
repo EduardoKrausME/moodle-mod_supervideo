@@ -42,7 +42,7 @@ final class manager {
     public static function inspect(array $data, int $activityid): array {
         $rows = [];
         $errors = [];
-        if (empty($data["captionform"]) || !in_array($data["origem"] ?? "", ["upload", "link"], true)) {
+        if (empty($data["captionform"]) || !in_array($data["origem"] ?? "", repository::SOURCES, true)) {
             return [$rows, $errors];
         }
         $existing = repository::all($activityid);
@@ -114,7 +114,7 @@ final class manager {
      */
     public static function save($activity): void {
         global $DB;
-        if (empty($activity->captionform) || !in_array($activity->origem, ["upload", "link"], true)) {
+        if (empty($activity->captionform) || !in_array($activity->origem, repository::SOURCES, true)) {
             return;
         }
         $context = context_module::instance($activity->coursemodule);
@@ -174,13 +174,15 @@ final class manager {
             if ($record->source === "file") {
                 file_save_draft_area_files($draft, $context->id, "mod_supervideo", "captions", $id,
                     ["subdirs" => false, "maxfiles" => 1, "maxbytes" => validator::MAX_BYTES]);
+                repository::convert_srt($context, (int)$id);
             } else {
                 $fs->delete_area_files($context->id, "mod_supervideo", "captions", $id);
             }
         }
-        $DB->set_field("supervideo", "transcriptenabled", empty($activity->transcriptenabled) ? 0 : 1, ["id" => $activity->id]);
+        $enabled = !empty($activity->transcriptenabled) || in_array($activity->origem, repository::EXTERNAL_SOURCES, true);
+        $DB->set_field("supervideo", "transcriptenabled", $enabled ? 1 : 0, ["id" => $activity->id]);
         $DB->set_field("supervideo", "transcriptdownload",
-            !empty($activity->transcriptenabled) && !empty($activity->transcriptdownload) ? 1 : 0, ["id" => $activity->id]);
+            $enabled && !empty($activity->transcriptdownload) ? 1 : 0, ["id" => $activity->id]);
         $transaction->allow_commit();
     }
 }
