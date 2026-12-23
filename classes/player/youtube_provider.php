@@ -45,6 +45,7 @@ class youtube_provider extends base_provider {
         if (!isset($this->data->supervideo->playersize[3])) {
             $this->data->supervideo->playersize = supervideo_youtube_size($this->data->supervideo, true);
         }
+        $captions = \mod_supervideo\caption\repository::playback($this->data->supervideo, $this->data->context);
         $this->js("youtube", [
             (int)$this->data->view->id,
             (int)$this->data->view->currenttime,
@@ -54,9 +55,11 @@ class youtube_provider extends base_provider {
             !empty($this->data->supervideo->showcontrols) ? 1 : 0,
             !empty($this->data->supervideo->autoplay) ? 1 : 0,
             $this->data->marker_config(),
+            $captions,
         ]);
         $mustachedata = [
             "elementid" => $this->data->elementid,
+            "hascaptions" => !empty($captions["tracks"]),
         ];
         return new player_result($OUTPUT->render_from_template("mod_supervideo/embed_div", $mustachedata));
     }
