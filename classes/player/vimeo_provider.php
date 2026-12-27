@@ -57,17 +57,21 @@ class vimeo_provider extends base_provider {
         }
         $parameters = http_build_query($query, "", "&", PHP_QUERY_RFC3986);
         $vimeoid = $vimeo["id"] . "?" . $parameters;
+        $captions = \mod_supervideo\caption\repository::playback($this->data->supervideo, $this->data->context);
         $this->js("vimeo", [
             (int)$this->data->view->id,
             (int)$this->data->view->currenttime,
             $this->data->supervideo->videourl,
             $this->data->elementid,
             $this->data->marker_config(),
+            $captions,
+            !empty($this->data->supervideo->showcontrols),
         ]);
         return new player_result($OUTPUT->render_from_template("mod_supervideo/embed_vimeo", [
             "elementid" => $this->data->elementid,
             "vimeo_id" => $vimeoid,
             "parametersvimeo" => $parameters,
+            "hascaptions" => !empty($captions["tracks"]),
         ]));
     }
 }

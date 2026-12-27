@@ -48,7 +48,10 @@ final class caption_fields {
         $form->setConstant("captioncount", $count);
         $form->addElement("selectyesno", "transcriptenabled", get_string("transcriptenabled", "mod_supervideo"));
         $form->addElement("selectyesno", "transcriptdownload", get_string("transcriptdownload", "mod_supervideo"));
-        $form->disabledIf("transcriptdownload", "transcriptenabled", "eq", 0);
+        // External players always show the transcript of a configured track, so there is nothing to enable.
+        foreach (repository::EXTERNAL_SOURCES as $source) {
+            $form->hideIf("transcriptenabled", "origem", "eq", $source);
+        }
         for ($index = 0; $index < $count; $index++) {
             $form->addElement("static", "captionheading[$index]", get_string("captionrow", "mod_supervideo", $index + 1));
             $form->addElement("hidden", "captionid[$index]", 0);
@@ -70,8 +73,9 @@ final class caption_fields {
             ]);
             $form->addElement("text", "captionurl[$index]", get_string("captionurl", "mod_supervideo"), ["size" => 60]);
             $form->setType("captionurl[$index]", PARAM_RAW_TRIMMED);
-            $form->addElement("filepicker", "captiondraft[$index]", get_string("captionfile", "mod_supervideo"), null,
-                ["accepted_types" => [".vtt"], "maxbytes" => validator::MAX_BYTES]);
+            // Moodle does not know the .srt extension and would refuse it, so the file itself is checked on submit.
+            $options = ["accepted_types" => "*", "maxbytes" => validator::MAX_BYTES];
+            $form->addElement("filepicker", "captiondraft[$index]", get_string("captionfile", "mod_supervideo"), null, $options);
             $form->hideIf("captiondraft[$index]", "captionsource[$index]", "neq", "file");
             $form->hideIf("captionurl[$index]", "captionsource[$index]", "neq", "url");
             $form->addElement("text", "captionorder[$index]", get_string("captionorder", "mod_supervideo"), ["size" => 4]);
@@ -83,7 +87,7 @@ final class caption_fields {
                 $form->hideIf("$field" . "[$index]", "captionsource[$index]", "eq", "");
                 $form->disabledIf("$field" . "[$index]", "captiondelete[$index]", "eq", 1);
             }
-            foreach (["ottflix", "pandavideo", "youtube", "vimeo", "drive", "embed"] as $source) {
+            foreach (["ottflix", "pandavideo", "drive", "embed"] as $source) {
                 foreach (["captionheading", "captionsource", "captionlabel", "captionlanguage", "captionkind",
                     "captionurl", "captiondraft", "captionorder", "captiondefault", "captiondelete"] as $field) {
                     $form->hideIf("$field" . "[$index]", "origem", "eq", $source);
@@ -95,7 +99,7 @@ final class caption_fields {
             $form->addElement("submit", "captionadd", get_string("captionadd", "mod_supervideo"),
                 ["data-no-submit" => 1, "data-skip-validation" => 1], false);
         }
-        foreach (["ottflix", "pandavideo", "youtube", "vimeo", "drive", "embed"] as $source) {
+        foreach (["ottflix", "pandavideo", "drive", "embed"] as $source) {
             foreach (["transcriptenabled", "transcriptdownload"] as $field) {
                 $form->hideIf($field, "origem", "eq", $source);
             }

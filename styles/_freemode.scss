@@ -118,6 +118,17 @@ body.distraction-free-mode {
                 }
             }
         }
+        /* Transcript below the player: keep the player size and scroll the rest. */
+        .stage:has(.supervideo-caption-panel) {
+            min-height: 0;
+            margin-bottom: 0;
+            .video-wrap {
+                overflow-y: auto;
+            }
+            #supervideo_area_embed {
+                flex-shrink: 0;
+            }
+        }
         /* Focus Distraction‑free */
         &.df-active {
             .header {

@@ -365,8 +365,10 @@ test("web YouTube flushes the safe position on buffering and Google Drive never 
     const writes = [];
     const player = {
         time: 0, getCurrentTime() { return this.time; }, getDuration: () => 60, getPlaybackRate: () => 1,
-        destroy() {}
+        destroy() {}, seekTo(time) { this.time = time; }
     };
+    let captions;
+    const positions = [];
     const intervals = new Map();
     let next = 0;
     let handler;
@@ -385,12 +387,15 @@ test("web YouTube flushes the safe position on buffering and Google Drive never 
         setTimeout() {},
         addEventListener() {}
     };
-    s.context.document = {getElementById: () => ({}), addEventListener() {}, removeEventListener() {}};
+    s.context.document = {getElementById: () => ({closest: () => null}), addEventListener() {}, removeEventListener() {}};
     s.context.define = (_, factory) => {
         web = factory(() => ({empty() {}, hide() {}}), {call: ([{args}]) => [Promise.resolve().then(() => {
             writes.push(args);
             return {success: true, map: args.map, percent: args.percent};
-        })]}, {}, {}, {}, {}, {}, s.progress);
+        })]}, {}, {}, {}, {attachRemote: (panel, config, options) => {
+            captions = {config, options, stopped: false};
+            return {update: time => positions.push(time), stop: () => { captions.stopped = true; }};
+        }}, {}, s.progress);
     };
     vm.runInContext(readAmd("player_create"), s.context);
     web._internal_resize = () => {};
@@ -398,7 +403,8 @@ test("web YouTube flushes the safe position on buffering and Google Drive never 
     web._internal_showprogress = () => {};
     web._cleanup_when_removed = (_, callback) => { cleanup = callback; };
     web.configure_progress("e".repeat(88), 5, "{}");
-    web.youtube(22, 0, "youtube", "video-id", "16x9", 1, 0, {});
+    web.youtube(22, 0, "youtube", "video-id", "16x9", 1, 0, {}, {tracks: [{id: 1}]});
+    handler.onReady();
     handler.onStateChange({data: 1});
     await s.advance(1000);
     player.time = 1;
@@ -412,7 +418,19 @@ test("web YouTube flushes the safe position on buffering and Google Drive never 
     await s.settle();
     assert.equal(writes.at(-1).event, "play");
     assert.equal(writes.at(-1).currenttime, 45);
+    assert.deepEqual(positions, [1]);
+    assert.equal(captions.options.canSeek, true);
+    captions.options.seek(20);
+    assert.equal(player.time, 20);
+    await s.advance(1000);
+    player.time = 21;
+    [...intervals.values()].forEach(callback => callback());
+    await s.advance(5000);
+    const map = JSON.parse(writes.at(-1).map);
+    assert.equal(map[15], undefined);
     cleanup();
+    assert.equal(captions.stopped, true);
+    assert.equal(intervals.size, 0);
     await s.settle();
     const count = writes.length;
     web.configure_progress("f".repeat(88), 5, "{}");

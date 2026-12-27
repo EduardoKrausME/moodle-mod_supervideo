@@ -78,18 +78,115 @@ final class caption_test extends advanced_testcase {
     }
 
     /**
+     * Convert real-world SubRip variants and reject files without usable cues.
+     */
+    public function test_srt_to_webvtt(): void {
+        $srt = "\xef\xbb\xbf1\r\n00:00:01,000 --> 00:00:04,000 X1:40 X2:600\r\n{\\an8}<font color=\"#fff\">Zażółć</font>\r\n" .
+            "gęślą --> jaźń\r\n\r\n2\r\n00:00:04,000 --> 00:00:04,000\r\nno duration\r\n\r\n" .
+            "3\r\n00:00:05,5 --> 00:00:06,000\r\n2026\r\n\r\nafter a blank line\r\n" .
+            "4\r\n01:00:00,000 --> 01:00:01,000\r\n<font></font>\r\n<i>last</i>\r\n42\r\n";
+        $this->assertSame(
+            "WEBVTT\n\n0000:00:01.000 --> 0000:00:04.000\nZażółć\ngęślą -> jaźń\n\n" .
+            "0000:00:05.500 --> 0000:00:06.000\n2026\nafter a blank line\n\n" .
+            "0001:00:00.000 --> 0001:00:01.000\n<i>last</i>\n42\n",
+            validator::srt_to_webvtt($srt)
+        );
+        $literal = "1\n00:00:01,000 --> 00:00:02,000\n<b>x < 5</b> & R&amp;D <100 zł> netto\n";
+        $this->assertSame(
+            "WEBVTT\n\n0000:00:01.000 --> 0000:00:02.000\n<b>x &lt; 5</b> &amp; R&amp;D &lt;100 zł> netto\n",
+            validator::srt_to_webvtt($literal)
+        );
+        $invalid = [
+            "",
+            "text only",
+            "1\n00:00:05,000 --> 00:00:04,000\nwrong\n",
+            "1\n00:00:01,000 --> 00:00:02,000\n\xb9\n",
+        ];
+        foreach ($invalid as $bad) {
+            try {
+                validator::srt_to_webvtt($bad);
+                $this->fail("Invalid caption accepted");
+            } catch (InvalidArgumentException $exception) {
+                $this->assertSame("caption_invalidfile", $exception->getMessage());
+            }
+        }
+    }
+
+    /**
+     * External players accept an uploaded SRT, store it as WebVTT and always enable the transcript.
+     *
+     * @dataProvider external_source_provider
+     * @param string $source Source.
+     * @param string $url Video address.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider("external_source_provider")]
+    public function test_external_player_transcript(string $source, string $url): void {
+        global $DB, $PAGE;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $activity = $this->getDataGenerator()->create_module("supervideo", [
+            "course" => $course->id, "origem" => $source, "videourl" => $url, "playersize" => "640x360",
+        ]);
+        $cm = get_coursemodule_from_instance("supervideo", $activity->id, $course->id, false, MUST_EXIST);
+        $context = context_module::instance($cm->id);
+        $PAGE->set_url("/mod/supervideo/view.php", ["id" => $cm->id]);
+        $stored = $DB->get_record("supervideo", ["id" => $activity->id], "*", MUST_EXIST);
+        $view = new \mod_supervideo\output\view($cm, $course, $stored, $context);
+        $this->assertStringNotContainsString("data-caption-transcript", $view->get_player());
+
+        $activity->coursemodule = $cm->id;
+        $activity->captionform = 1;
+        $activity->captioncount = 1;
+        $activity->captionid = [0];
+        $activity->captionsource = ["file"];
+        $activity->captionlabel = ["Polski"];
+        $activity->captionlanguage = ["pl"];
+        $activity->captionkind = ["subtitles"];
+        $activity->captiondraft = [$this->draft("lesson.srt", "1\n00:00:01,000 --> 00:00:02,000\nCześć\n")];
+        $activity->transcriptdownload = 1;
+        manager::save($activity);
+
+        $stored = $DB->get_record("supervideo", ["id" => $activity->id], "*", MUST_EXIST);
+        $payload = repository::playback($stored, $context);
+        $this->assertTrue($payload["enabled"]);
+        $this->assertTrue($payload["download"]);
+        $this->assertStringEndsWith("/lesson.vtt", $payload["tracks"][0]["url"]);
+        $this->assertSame(
+            "WEBVTT\n\n0000:00:01.000 --> 0000:00:02.000\nCześć\n",
+            repository::file($cm, $context, $payload["tracks"][0]["id"])->get_content()
+        );
+        $view = new \mod_supervideo\output\view($cm, $course, $stored, $context);
+        $this->assertStringContainsString("data-caption-transcript", $view->get_player());
+    }
+
+    /**
+     * External sources with a transcript.
+     *
+     * @return array
+     */
+    public static function external_source_provider(): array {
+        return [
+            "youtube" => ["youtube", "https://www.youtube.com/watch?v=M7lc1UVf-VE"],
+            "vimeo" => ["vimeo", "https://vimeo.com/123456789"],
+        ];
+    }
+
+    /**
      * Create a local draft in the current user context.
      *
+     * @param string $filename File name.
+     * @param string $content File content.
      * @return int
      */
-    private function draft(): int {
+    private function draft(string $filename = "caption.vtt", string $content = self::VTT): int {
         global $USER;
         $id = file_get_unused_draft_itemid();
         get_file_storage()->create_file_from_string([
             "contextid" => context_user::instance($USER->id)->id,
             "component" => "user", "filearea" => "draft", "itemid" => $id,
-            "filepath" => "/", "filename" => "caption.vtt",
-        ], self::VTT);
+            "filepath" => "/", "filename" => $filename,
+        ], $content);
         return $id;
     }
 

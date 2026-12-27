@@ -300,6 +300,21 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             });
         },
 
+        /**
+         * Get the caption panel, moved below the player area, which has a fixed height and hides its overflow.
+         *
+         * @param {String} elementId Player element ID.
+         * @returns {HTMLElement|null} Panel.
+         */
+        _captions_panel: function(elementId) {
+            const panel = document.getElementById(elementId + "-captions");
+            const area = panel && panel.closest("#supervideo_area_embed");
+            if (area) {
+                area.after(panel);
+            }
+            return panel;
+        },
+
         _cleanup_when_removed: function(elementId, callback) {
             var observer = new MutationObserver(function() {
                 var element = document.getElementById(elementId);
@@ -382,7 +397,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             });
         },
 
-        youtube: function (view_id, start_currenttime, elementId, videoid, playersize, showcontrols, autoplay, markerConfig) {
+        youtube: function (view_id, start_currenttime, elementId, videoid, playersize, showcontrols, autoplay, markerConfig, captionConfig) {
             player_create._internal_view_id = view_id;
 
             const adapter = player_create._progress_adapter(view_id);
@@ -398,12 +413,22 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             var player = null;
             var progressInterval = null;
             var markerInterval = null;
+            var captionInterval = null;
             var onYoutubeSeek = function(event) {
                 if (player && player.seekTo) {
                     events.reset();
                     player.seekTo(event.detail.goCurrentTime);
                 }
             };
+            const captionController = Captions.attachRemote(player_create._captions_panel(elementId), captionConfig, {
+                canSeek: Boolean(showcontrols),
+                seek: function(time) {
+                    if (player && player.seekTo) {
+                        events.reset();
+                        player.seekTo(time, true);
+                    }
+                }
+            });
             var markerController = player_create._markers_create(elementId, markerConfig, function(time) {
                 if (player && player.seekTo) {
                     events.reset();
@@ -429,6 +454,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             var initPlayer = function() {
                 if (!adapter.active() || !document.getElementById(elementId)) {
                     markerController.stop();
+                    captionController.stop();
                     return;
                 }
                 if (!(window.YT && window.YT.Player)) {
@@ -458,6 +484,11 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                             if (markerConfig && markerConfig.allowed && markerConfig.points.length) {
                                 markerInterval = window.setInterval(function() {
                                     markerController.update(player.getCurrentTime(), player.getDuration());
+                                }, 250);
+                            }
+                            if (captionConfig && captionConfig.tracks.length) {
+                                captionInterval = window.setInterval(function() {
+                                    captionController.update(player.getCurrentTime());
                                 }, 250);
                             }
                         },
@@ -515,8 +546,12 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                     if (markerInterval !== null) {
                         window.clearInterval(markerInterval);
                     }
+                    if (captionInterval !== null) {
+                        window.clearInterval(captionInterval);
+                    }
                     events.stop();
                     markerController.stop();
+                    captionController.stop();
                     if (player && player.destroy) {
                         player.destroy();
                     }
@@ -570,7 +605,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             };
             var player = new PlayerRender(`#${elementId} audio`, config);
             const media = document.getElementById(elementId + "_audio");
-            const captionController = Captions.attach(media, document.getElementById(elementId + "-captions"), captionConfig, {
+            const captionController = Captions.attach(media, player_create._captions_panel(elementId), captionConfig, {
                 player: player, canSeek: showcontrols === "1" && config.controls.includes("progress")
             });
             var markerController = Markers.native(media, player.elements.container, markerConfig, {
@@ -690,7 +725,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                         }
                     }
                     player = new PlayerRender(video, config);
-                    captionController = Captions.attach(video, document.getElementById(elementId + "-captions"), captionConfig, {
+                    captionController = Captions.attach(video, player_create._captions_panel(elementId), captionConfig, {
                         player: player, available: mode === "vod",
                         canSeek: host.dataset.showcontrols === "1" && config.controls.includes("progress")
                     });
@@ -808,7 +843,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             const video = document.querySelector(`#${elementId} video`);
 
             const player = new PlayerRender(video, config);
-            captionController = Captions.attach(video, document.getElementById(elementId + "-captions"), captionConfig, {
+            captionController = Captions.attach(video, player_create._captions_panel(elementId), captionConfig, {
                 player: player, canSeek: showcontrols === "1" && config.controls.includes("progress")
             });
             playerReady(player);
@@ -818,7 +853,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             });
         },
 
-        vimeo: function (view_id, start_currenttime, vimeoid, elementId, markerConfig) {
+        vimeo: function (view_id, start_currenttime, vimeoid, elementId, markerConfig, captionConfig, canSeek) {
             player_create._internal_view_id = view_id;
 
             const iframe = document.getElementById(elementId);
@@ -830,6 +865,12 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
             let tracking;
             const markerController = player_create._markers_create(elementId, markerConfig, time => tracking.seek(time));
             tracking = Progress.bindVimeo(player, adapter, markerController);
+            const captionController = Captions.attachRemote(player_create._captions_panel(elementId), captionConfig, {
+                canSeek: Boolean(canSeek),
+                seek: time => tracking.seek(time).catch(() => {})
+            });
+            const onVimeoTime = data => captionController.update(data.seconds);
+            ["timeupdate", "seeked"].forEach(event => player.on(event, onVimeoTime));
             Promise.all([player.getCurrentTime(), player.getDuration()]).then(values => {
                 if (adapter.active()) {
                     markerController.update(values[0], values[1]);
@@ -851,6 +892,8 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                 document.removeEventListener("setCurrentTime", onVimeoSeek);
                 tracking.stop();
                 markerController.stop();
+                ["timeupdate", "seeked"].forEach(event => player.off(event, onVimeoTime));
+                captionController.stop();
             });
         },
 

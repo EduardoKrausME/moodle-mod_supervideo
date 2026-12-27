@@ -90,6 +90,7 @@ test("WebVTT header and byte limit", () => {
 test("search is case and accent insensitive", () => {
     const api = load();
     assert.equal(api.normalize("CONFIGURAÇÃO"), "configuracao");
+    assert.equal(api.normalize("Żółć"), "zolc");
 });
 
 test("AMD build exports equivalent behavior", () => {
@@ -104,5 +105,11 @@ test("no captions configuration is a no-op", () => {
     const api = load();
     const controller = api.attach(media(), null, {tracks: []}, {});
     controller.setAvailable(true);
+    controller.stop();
+});
+
+test("a remote player without tracks is a no-op", () => {
+    const controller = load().attachRemote(null, {tracks: []}, {});
+    controller.update(5);
     controller.stop();
 });

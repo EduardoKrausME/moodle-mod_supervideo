@@ -93,9 +93,11 @@ final class url_output_test extends advanced_testcase {
         $PAGE->set_url("/mod/supervideo/view.php");
         $cm = (object)["id" => 1];
         $view = (object)["id" => 1, "currenttime" => 0];
-        $activity = (object)["videourl" => "https://vimeo.com/123456789/abcdef", "showcontrols" => 1,
+        $module = $this->getDataGenerator()->create_module("supervideo", ["course" => $course->id]);
+        $activity = (object)["id" => $module->id, "videourl" => "https://vimeo.com/123456789/abcdef", "showcontrols" => 1,
             "autoplay" => 0, "playersize" => "16x9", "origem" => "vimeo"];
-        $context = new player_context($cm, $course, $activity, \context_course::instance($course->id), new \stdClass(), $view);
+        $modulecontext = \context_module::instance($module->cmid);
+        $context = new player_context($cm, $course, $activity, $modulecontext, new \stdClass(), $view);
         $vimeo = new vimeo_provider($context);
         $url = $this->iframe($vimeo->render()->html)->getAttribute("src");
         $this->assertStringStartsWith("https://player.vimeo.com/video/123456789?", $url);

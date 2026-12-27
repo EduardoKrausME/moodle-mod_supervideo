@@ -153,7 +153,8 @@ define([], function() {
     }
 
     function normalize(text) {
-        return text.toLocaleLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        // Unicode does not decompose the Polish letter l with stroke.
+        return text.toLocaleLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\u0142/g, "l");
     }
 
     function formatTime(seconds) {
@@ -459,7 +460,7 @@ define([], function() {
         listen(list, "click", function(event) {
             const button = event.target.closest("[data-cue-seek]");
             if (button && available && options.canSeek && !button.disabled) {
-                seek(media, Number(button.dataset.cueSeek));
+                (options.seek || (time => seek(media, time)))(Number(button.dataset.cueSeek));
             }
         });
         listen(media, "timeupdate", () => updateActive(false));
@@ -494,5 +495,49 @@ define([], function() {
         };
     }
 
-    return {attach: attach, mayReport: mayReport, seek: seek, settleSeek: settleSeek, validateText: validateText, normalize: normalize};
+    /**
+     * Show the transcript of a video played inside a provider iframe (YouTube, Vimeo).
+     *
+     * The page has no access to the real media element, so an empty hidden one parses the WebVTT track
+     * and follows the position reported by the provider API.
+     *
+     * @param {HTMLElement} panel Mustache-rendered controls.
+     * @param {object} config Caption configuration.
+     * @param {object} options Seek permission and the provider seek callback.
+     * @returns {object} Lifecycle controller with an update(seconds) method.
+     */
+    function attachRemote(panel, config, options) {
+        if (!panel || !config || !Array.isArray(config.tracks) || !config.tracks.length) {
+            return {stop: function() {}, update: function() {}};
+        }
+        let position = 0;
+        const media = document.createElement("video");
+        media.hidden = true;
+        Object.defineProperty(media, "currentTime", {get: () => position});
+        panel.appendChild(media);
+        // Captions cannot be drawn over a provider iframe.
+        panel.querySelector("[data-caption-visible]").closest("label").hidden = true;
+        if (config.tracks.length === 1) {
+            panel.querySelector("[data-caption-select]").parentElement.classList.add("d-none");
+        }
+        panel.querySelector("[data-caption-transcript]").open = true;
+        const controller = attach(media, panel, config, options);
+        return {
+            update: function(seconds) {
+                const time = Number(seconds);
+                if (Number.isFinite(time) && time !== position) {
+                    // A jump may be the only change reported by a paused player, so it must not be throttled.
+                    const jumped = Math.abs(time - position) > 2;
+                    position = time;
+                    media.dispatchEvent(new Event(jumped ? "seeked" : "timeupdate"));
+                }
+            },
+            stop: function() {
+                controller.stop();
+                media.remove();
+            }
+        };
+    }
+
+    return {attach: attach, attachRemote: attachRemote, mayReport: mayReport, seek: seek, settleSeek: settleSeek, validateText: validateText, normalize: normalize};
 });

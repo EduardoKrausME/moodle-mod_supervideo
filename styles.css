@@ -1692,6 +1692,16 @@ body.distraction-free-mode .app .stage .pill .btn {
 body.distraction-free-mode .app {
   /* Focus Distraction‑free */
 }
+body.distraction-free-mode .app .stage:has(.supervideo-caption-panel) {
+  min-height: 0;
+  margin-bottom: 0;
+}
+body.distraction-free-mode .app .stage:has(.supervideo-caption-panel) .video-wrap {
+  overflow-y: auto;
+}
+body.distraction-free-mode .app .stage:has(.supervideo-caption-panel) #supervideo_area_embed {
+  flex-shrink: 0;
+}
 body.distraction-free-mode .app.df-active .header {
   display: none;
   pointer-events: none;
