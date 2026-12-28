@@ -335,7 +335,8 @@ class supervideo_view extends table_sql {
         if ($this->userid) {
             $params['user_id'] = $this->userid;
 
-            $this->sql = "SELECT sv.id, sv.user_id, sv.currenttime, sv.duration, sv.percent, sv.timecreated, sv.timemodified, sv.map,
+            $this->sql = "SELECT sv.id, sv.user_id, sv.currenttime, sv.duration, sv.percent, sv.timecreated,
+                                 sv.timemodified, sv.map,
                                  u.firstname, u.lastname, u.email,
                                  u.firstnamephonetic, u.lastnamephonetic, u.middlename, u.alternatename
                             FROM {supervideo_view} sv
