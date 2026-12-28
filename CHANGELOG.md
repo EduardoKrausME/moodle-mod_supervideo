@@ -7,6 +7,7 @@ This changelog records verified changes between consecutive published GitHub rel
 - Show the searchable, synchronized transcript below YouTube and Vimeo videos on the web, from the same activity-owned caption tracks as uploaded and linked media.
 - Accept SubRip (.srt) caption files and convert them to WebVTT on save.
 - Move the caption panel out of the fixed-height player area, which hid it from view.
+- Keep the player area in the shape of the video: no black bars or cut-off controls for Vimeo, and the size follows the page when a drawer opens.
 - Batch watched segments at a configurable interval (default 10 seconds), and flush on playback start, pause and end.
 - Validate a server-issued progress key against the authenticated viewing record and bound new progress by elapsed playback time; keep unconfirmed segments pending and merge under a Moodle lock (#115).
 
