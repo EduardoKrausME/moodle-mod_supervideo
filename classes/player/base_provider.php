@@ -28,6 +28,45 @@ namespace mod_supervideo\player;
  * Shared helpers for player providers.
  */
 abstract class base_provider implements provider_interface {
+    /** @var string[] Localized interface strings for Plyr. */
+    const PLAYER_STRINGS = [
+        "plyr_restart",
+        "plyr_rewind",
+        "plyr_play",
+        "plyr_pause",
+        "plyr_fastforward",
+        "plyr_seek",
+        "plyr_seeklabel",
+        "plyr_played",
+        "plyr_buffered",
+        "plyr_currenttime",
+        "plyr_duration",
+        "plyr_volume",
+        "plyr_mute",
+        "plyr_unmute",
+        "plyr_enablecaptions",
+        "plyr_disablecaptions",
+        "plyr_download",
+        "plyr_enterfullscreen",
+        "plyr_exitfullscreen",
+        "plyr_frametitle",
+        "plyr_captions",
+        "plyr_settings",
+        "plyr_pip",
+        "plyr_menuback",
+        "plyr_speed",
+        "plyr_normal",
+        "plyr_quality",
+        "plyr_loop",
+        "plyr_start",
+        "plyr_end",
+        "plyr_all",
+        "plyr_reset",
+        "plyr_disabled",
+        "plyr_enabled",
+        "plyr_advertisement",
+    ];
+
     /** @var player_context */
     protected $data;
 
@@ -65,6 +104,7 @@ abstract class base_provider implements provider_interface {
      */
     protected function js($method, array $args) {
         global $PAGE;
+        $PAGE->requires->strings_for_js(self::PLAYER_STRINGS, "mod_supervideo");
         $PAGE->requires->js_call_amd("mod_supervideo/player_create", $method, $args);
     }
 }

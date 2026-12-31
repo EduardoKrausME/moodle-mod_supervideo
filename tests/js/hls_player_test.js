@@ -188,7 +188,7 @@ test("two simultaneous controllers keep HLS instances independent", () => {
 
 // Exercise the actual web AMD entry point, rather than searching generated JS for
 // unminified function text. The same fixture runs for both variants.
-function setupWeb(native = false, playlist = null) {
+function setupWeb(native = false, playlist = null, strings = null, type = "hls") {
     const f = fixture(native, playlist);
     const {context, media} = f;
     const status = {};
@@ -200,18 +200,23 @@ function setupWeb(native = false, playlist = null) {
         dataset: {
             videourl: "https://example.com/movie.m3u8?token=abc&expires=123",
             showcontrols: "1", autoplay: "false", controls: "progress", speed: "1",
-            hlsUnknown: "unknown", hlsLive: "live", hlsError: "error"
+            hlsUnknown: "unknown", hlsLive: "live", hlsError: "error", hlsAuto: "Automático"
         },
         prepend(video) { assert.equal(video, media); },
         querySelector() { return status; }
     };
     context.document = {
-        getElementById: id => id === "hls" ? host : id === "map-visualization" ? map : null,
+        getElementById: id => id === "hls" ? host : id === "map-visualization" ? map :
+            id === "hls_audio" ? media : null,
+        querySelector: () => media,
         createElement: () => media,
         addEventListener() {},
         removeEventListener() {}
     };
     context.window.addEventListener = () => {};
+    if (strings) {
+        context.window.M = {str: {mod_supervideo: strings}};
+    }
     let progress;
     context.define = (_, factory) => { progress = factory(); };
     vm.createContext(context);
@@ -227,13 +232,21 @@ function setupWeb(native = false, playlist = null) {
     let web;
     context.define = (_, factory) => {
         web = factory(
-            () => ({empty() {}}),
+            () => ({
+                empty() {}, html() {},
+                attr: name => ({
+                    "data-videourl": host.dataset.videourl, "data-autoplay": "false",
+                    "data-showcontrols": "1", "data-controls": "progress", "data-speed": "1"
+                })[name]
+            }),
             {call: ([{args}]) => [Promise.resolve().then(() => {
                 writes.push(args);
                 return {success: true, map: args.map, percent: args.percent, duration: args.duration};
             })]},
             {exception: error => { throw error; }},
-            function PlayerRender() {
+            function PlayerRender(element, config) {
+                this.config = config;
+                this.on = () => {};
                 this.elements = {container: {}};
                 this.destroy = () => { this.destroyed = true; };
                 players.push(this);
@@ -249,7 +262,12 @@ function setupWeb(native = false, playlist = null) {
     web._internal_showprogress = () => {};
     web._cleanup_when_removed = (_, callback) => { cleanup = callback; };
     web.configure_progress("a".repeat(88), 5, "{}");
-    web.resource_video(21, 12, "hls", true, {}, {});
+    web._error_load = () => {};
+    if (type === "audio") {
+        web.resource_audio(21, 12, "hls", {}, {});
+    } else {
+        web.resource_video(21, 12, "hls", type === "hls", {}, {});
+    }
     return {...f, web, status, map, writes, controllers, players, cleanup};
 }
 
@@ -306,4 +324,61 @@ test("web AMD HLS keeps live streams untracked and bounds fatal recovery", async
     assert.equal(h.destroyed, true);
     assert.equal(s.status.textContent, "error");
     s.cleanup();
+});
+
+for (const type of ["audio", "video", "hls"]) {
+    test(type + " receives Moodle translations and preserves provider labels", () => {
+        const strings = {
+            plyr_play: "Reproduzir", plyr_menuBack: "wrong key", plyr_menuback: "Voltar",
+            plyr_seeklabel: "{currentTime} de {duration}", plyr_pip: "Imagem sobre imagem"
+        };
+        const s = setupWeb(false, null, strings, type);
+        if (type === "hls") {
+            const hls = s.instances[0];
+            hls.levels = [{height: 720}];
+            hls.emit("manifest", {});
+        }
+        const i18n = s.players[0].config.i18n;
+        assert.equal(i18n.play, "Reproduzir");
+        assert.equal(i18n.menuBack, "Voltar");
+        assert.equal(i18n.seekLabel, "{currentTime} de {duration}");
+        assert.equal(i18n.pip, "Imagem sobre imagem");
+        assert.equal(i18n.pause, undefined);
+        if (type === "hls") {
+            assert.equal(i18n.qualityLabel[0], "Automático");
+        }
+        s.cleanup();
+    });
+}
+
+test("Plyr can retain its English defaults if Moodle strings are absent", () => {
+    const s = setupWeb(false, null, null, "video");
+    assert.equal(Object.keys(s.players[0].config.i18n).length, 0);
+    s.cleanup();
+});
+
+test("all bundled language packs cover the Plyr keys and retain their placeholders", () => {
+    const bundled = source("amd/src/player_render.js").split("i18n: {")[1].split("qualityBadge:")[0];
+    const defaults = [...bundled.matchAll(/^\s*(\w+): '([^']*)',/gm)];
+    assert.equal(defaults.length, 35);
+    const php = source("classes/player/base_provider.php");
+    const registered = [...php.matchAll(/"(plyr_\w+)"/g)].map(match => match[1]).sort();
+    const expected = defaults.map(([, key]) => "plyr_" + key.toLowerCase()).sort();
+    assert.deepEqual(registered, expected);
+    const placeholders = value => (value.match(/\{\w+\}/g) || []).sort();
+    for (const lang of fs.readdirSync(path.join(__dirname, "../../lang"))) {
+        const file = source("lang/" + lang + "/supervideo.php");
+        const entries = [...file.matchAll(/\$string\['(plyr_\w+)'\] = '([^']*)';/g)];
+        const strings = Object.fromEntries(entries.map(([, key, value]) => [key, value]));
+        assert.equal(entries.length, 35, lang);
+        assert.deepEqual(Object.keys(strings).sort(), expected, lang);
+        for (const [, key, value] of defaults) {
+            const translated = strings["plyr_" + key.toLowerCase()];
+            assert.ok(translated, lang + ": " + key);
+            assert.deepEqual(placeholders(translated), placeholders(value), lang + ": " + key);
+            if (lang === "en") {
+                assert.equal(translated, value);
+            }
+        }
+    }
 });

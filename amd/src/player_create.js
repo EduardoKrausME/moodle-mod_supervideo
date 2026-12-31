@@ -22,6 +22,61 @@
  */
 
 define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_render", "jqueryui", "mod_supervideo/caption_controller", "mod_supervideo/marker_controller", "mod_supervideo/progress_batcher"], function ($, Ajax, Notification, PlayerRender, jqueryui, Captions, Markers, Progress) {
+
+    /**
+     * Apply Moodle's translated Plyr labels, preserving provider-specific settings.
+     * @param {Object} config Player configuration.
+     * @returns {Object} Player configuration with localized labels.
+     */
+    function withStrings(config) {
+        const keys = [
+            "restart",
+            "rewind",
+            "play",
+            "pause",
+            "fastForward",
+            "seek",
+            "seekLabel",
+            "played",
+            "buffered",
+            "currentTime",
+            "duration",
+            "volume",
+            "mute",
+            "unmute",
+            "enableCaptions",
+            "disableCaptions",
+            "download",
+            "enterFullscreen",
+            "exitFullscreen",
+            "frameTitle",
+            "captions",
+            "settings",
+            "pip",
+            "menuBack",
+            "speed",
+            "normal",
+            "quality",
+            "loop",
+            "start",
+            "end",
+            "all",
+            "reset",
+            "disabled",
+            "enabled",
+            "advertisement",
+        ];
+        const strings = (window.M && window.M.str && window.M.str.mod_supervideo) || {};
+        const i18n = {};
+        keys.forEach(key => {
+            const value = strings["plyr_" + key.toLowerCase()];
+            if (typeof value === "string") {
+                i18n[key] = value;
+            }
+        });
+        config.i18n = Object.assign(i18n, config.i18n || {});
+        return config;
+    }
     var youtubeApiCallbacks = [];
     var youtubeApiHooked = false;
     var youtubeApiRequested = false;
@@ -603,7 +658,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                     points: player_create._markers_points(markerConfig),
                 },
             };
-            var player = new PlayerRender(`#${elementId} audio`, config);
+            var player = new PlayerRender(`#${elementId} audio`, withStrings(config));
             const media = document.getElementById(elementId + "_audio");
             const captionController = Captions.attach(media, player_create._captions_panel(elementId), captionConfig, {
                 player: player, canSeek: showcontrols === "1" && config.controls.includes("progress")
@@ -724,7 +779,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
                             };
                         }
                     }
-                    player = new PlayerRender(video, config);
+                    player = new PlayerRender(video, withStrings(config));
                     captionController = Captions.attach(video, player_create._captions_panel(elementId), captionConfig, {
                         player: player, available: mode === "vod",
                         canSeek: host.dataset.showcontrols === "1" && config.controls.includes("progress")
@@ -842,7 +897,7 @@ define(["jquery", "core/ajax", "core/notification", "mod_supervideo/player_rende
 
             const video = document.querySelector(`#${elementId} video`);
 
-            const player = new PlayerRender(video, config);
+            const player = new PlayerRender(video, withStrings(config));
             captionController = Captions.attach(video, player_create._captions_panel(elementId), captionConfig, {
                 player: player, canSeek: showcontrols === "1" && config.controls.includes("progress")
             });
