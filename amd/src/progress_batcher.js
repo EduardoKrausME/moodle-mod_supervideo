@@ -71,6 +71,9 @@ define([], function() {
         const interval = 1000 * (Number(config.interval) || 10);
         let last = null;
         let runStart = null;
+        let mediaDuration = canonical;
+        // Keep partial coverage across pauses and seeks without joining unplayed gaps.
+        const partial = new Map();
         let latest = null;
         let timer = null;
         let retry = null;
@@ -105,6 +108,8 @@ define([], function() {
                 if (acknowledged > 0 && canonical !== acknowledged) {
                     const previous = canonical;
                     map = rebaseMap(map, previous, acknowledged);
+                    // Partial ranges use the old timeline; only complete buckets survive rebasing.
+                    partial.clear();
                     if (latest && previous) {
                         latest.currenttime = Math.floor(latest.currenttime * acknowledged / previous);
                         latest.duration = acknowledged;
@@ -121,6 +126,7 @@ define([], function() {
                 confirmedPercent = result.percent == null ? mapPercent(confirmed, canonical) :
                     Math.max(0, Math.min(100, Number(result.percent) || 0));
                 Object.assign(map, confirmed);
+                Object.keys(confirmed).forEach(key => partial.delete(Number(key)));
                 if (latest) {
                     latest.percent = mapPercent(map, canonical);
                 }
@@ -175,8 +181,44 @@ define([], function() {
         }
 
         function discontinuity(time) {
-            last = null;
-            runStart = Number.isFinite(time) ? time : null;
+            const position = Number.isFinite(time) && mediaDuration > 0 ?
+                Math.min(canonical, Math.max(0, time * canonical / mediaDuration)) : null;
+            runStart = position;
+            last = position === null ? null : {time: position, at: Date.now(), rate: latest ? latest.rate : 1};
+        }
+
+        /**
+         * Record only observed ranges, combining touching fragments of the same bucket.
+         * Bound the number of disjoint fragments to avoid unbounded growth after repeated seeks.
+         * @param {number} index Segment index.
+         * @param {number} start Segment start.
+         * @param {number} end Segment end.
+         * @param {number} from Observed start.
+         * @param {number} to Observed end.
+         */
+        function cover(index, start, end, from, to) {
+            if (map[index] || to <= start || from >= end || to <= from) {
+                return;
+            }
+            const ranges = partial.get(index) || [];
+            ranges.push([Math.max(start, from), Math.min(end, to)]);
+            ranges.sort((a, b) => a[0] - b[0]);
+            const merged = [];
+            for (const range of ranges) {
+                const previous = merged[merged.length - 1];
+                if (previous && range[0] <= previous[1] + 0.001) {
+                    previous[1] = Math.max(previous[1], range[1]);
+                } else {
+                    merged.push(range);
+                }
+            }
+            if (merged[0][0] <= start + 0.05 && merged[0][1] >= end - 0.001) {
+                map[index] = 1;
+                partial.delete(index);
+            } else {
+                // Keep the earliest ranges. Dropping coverage is conservative.
+                partial.set(index, merged.slice(0, 8));
+            }
         }
 
         function observe(time, duration, event = "progress", rate = 1, observedAt = Date.now()) {
@@ -204,6 +246,7 @@ define([], function() {
                 return;
             }
             durationError = false;
+            mediaDuration = duration;
             const whole = canonical;
             const length = Math.min(100, whole);
             const position = Math.min(whole, Math.max(0, time * whole / duration));
@@ -232,9 +275,7 @@ define([], function() {
                 for (let i = 1; i <= length; i++) {
                     const start = (i - 1) * whole / length;
                     const end = i * whole / length;
-                    if (start + 0.05 >= runStart && end <= position + 0.001) {
-                        map[i] = 1;
-                    }
+                    cover(i, start, end, runStart, position);
                 }
             }
             last = {time: position, at: now, rate: rate};
@@ -488,7 +529,14 @@ define([], function() {
                     last = null;
                 } else {
                     seeking = false;
-                    adapter.discontinuity(Number(time));
+                    const t = Number(time);
+                    const d = Number(duration);
+                    adapter.discontinuity(t);
+                    if (resume && allowed && time !== null && time !== "" &&
+                            Number.isFinite(t) && Number.isFinite(d) && d >= 1 && t >= 0 && t <= d) {
+                        adapter.observe(t, d, "play", rate, observedAt);
+                        last = {time: t, duration: d};
+                    }
                 }
                 candidate = null;
                 return;

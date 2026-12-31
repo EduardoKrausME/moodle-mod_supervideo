@@ -150,6 +150,7 @@ class supervideo_view {
                     'clock' => $now,
                     'credit' => 0,
                     'tolerance' => !empty($state['tolerance']),
+                    'endtolerance' => !empty($state['endtolerance']),
                     'sessions' => [],
                 ];
             }
@@ -430,8 +431,8 @@ class supervideo_view {
                 $credit += min(500, $cost);
                 $state['tolerance'] = true;
             }
-            $credit = min($credit, max($cost, $window * self::maximum_rate()));
-
+            // Spend credit before bounding the unused balance. A long segment can become
+            // affordable between heartbeats; capping first discards part of that heartbeat.
             if ($playing && $event !== 'play') {
                 ksort($incomingmap);
                 foreach ($incomingmap as $position => $watched) {
@@ -440,7 +441,16 @@ class supervideo_view {
                         continue;
                     }
                     if ($credit + 0.001 < $cost) {
-                        break;
+                        // Network latency can make the final receipt slightly earlier than the
+                        // play receipt plus the media duration. Allow at most 499 additional
+                        // milliseconds once per view, only for the last candidate at the end.
+                        // Together with the initial allowance this remains below one second.
+                        if ($event !== 'ended' || $currenttime !== $duration || count($map) !== $length - 1 ||
+                                $earned <= 0 || !empty($state['endtolerance']) || $cost - $credit > 499) {
+                            break;
+                        }
+                        $credit = $cost;
+                        $state['endtolerance'] = true;
                     }
                     $map[$position] = 1;
                     $credit -= $cost;
@@ -470,10 +480,9 @@ class supervideo_view {
                     break;
                 }
             }
-            // Do not carry unused whole-segment time across idle periods.
-            if (!$anyplaying) {
-                $credit = min($credit, max(0, $cost - 1));
-            }
+            // Bound only unused credit. Leave room for one unfinished segment plus
+            // a heartbeat window, and keep at most one earned segment across a pause.
+            $credit = min($credit, $anyplaying ? $cost + $window * self::maximum_rate() : $cost);
 
             ksort($map);
             // Unstarted sessions cannot establish or change the canonical duration/position.
@@ -491,6 +500,7 @@ class supervideo_view {
                 'clock' => $now,
                 'credit' => max(0, $credit),
                 'tolerance' => !empty($state['tolerance']),
+                'endtolerance' => !empty($state['endtolerance']),
                 'sessions' => $sessions,
                 'resumeowner' => $resumeowner,
             ]);

@@ -79,12 +79,12 @@ final class progress_batch_test extends advanced_testcase {
      * Move the server clock back to simulate an elapsed playback interval without a real sleep.
      *
      * @param int $viewid Viewing record.
-     * @param int $seconds Seconds elapsed.
+     * @param float $seconds Seconds elapsed.
      */
-    private function elapse(int $viewid, int $seconds): void {
+    private function elapse(int $viewid, float $seconds): void {
         global $DB;
         $state = json_decode($DB->get_field('supervideo_view', 'progressstate', ['id' => $viewid]), true);
-        $state['clock'] = (int)round(microtime(true) * 1000) - $seconds * 1000;
+        $state['clock'] = (int)round(microtime(true) * 1000) - (int)round($seconds * 1000);
         foreach ($state['sessions'] as &$session) {
             $session['lastseen'] = min((int)$session['lastseen'], $state['clock']);
         }
@@ -127,6 +127,87 @@ final class progress_batch_test extends advanced_testcase {
         $result = $this->batch($view->id, $key, 72, array_fill(1, 72, 1), 'ended');
         $this->assertSame(100, $result['percent']);
         $this->assertCount(72, json_decode($result['map'], true));
+    }
+
+    /**
+     * A bounded terminal allowance absorbs subsecond receipt jitter only once.
+     */
+    public function test_terminal_receipt_jitter(): void {
+        global $CFG;
+        require_once("{$CFG->libdir}/completionlib.php");
+        $view = $this->viewing(['completion' => COMPLETION_TRACKING_AUTOMATIC, 'completionpercent' => 100]);
+        $key = supervideo_view::progress_key($view->id);
+        $this->batch($view->id, $key, 0, [], 'play');
+        for ($position = 10; $position <= 70; $position += 10) {
+            $this->elapse($view->id, 10);
+            $this->batch($view->id, $key, $position, array_fill(1, $position, 1), 'progress');
+        }
+        $this->elapse($view->id, 1.25);
+        $result = $this->batch($view->id, $key, 72, array_fill(1, 72, 1), 'ended');
+        $this->assertSame(100, $result['percent']);
+        $this->assertCount(72, json_decode($result['map'], true));
+        $cm = get_coursemodule_from_id('supervideo', $view->cm_id);
+        $completion = new \completion_info(get_course($cm->course));
+        $this->assertEquals(COMPLETION_COMPLETE, $completion->get_data($cm, false, $view->user_id)->completionstate);
+    }
+
+    /**
+     * The terminal allowance cannot complete a substantially unwatched video.
+     */
+    public function test_terminal_shortcut_rejected(): void {
+        $view = $this->viewing();
+        $key = supervideo_view::progress_key($view->id);
+        $map = array_fill(1, 72, 1);
+        $this->batch($view->id, $key, 0, [], 'play');
+        $this->elapse($view->id, 1);
+        $result = $this->batch($view->id, $key, 72, $map, 'ended');
+        $this->assertCount(1, json_decode($result['map'], true));
+        $this->elapse($view->id, 60);
+        $this->assertSame($result, $this->batch($view->id, $key, 72, $map, 'ended'));
+    }
+
+    /**
+     * Earned fractions survive a pause without crediting idle time.
+     */
+    public function test_fractional_playback_across_pause(): void {
+        $view = $this->viewing();
+        $key = supervideo_view::progress_key($view->id);
+        $this->batch($view->id, $key, 0, [], 'play');
+        $this->elapse($view->id, 0.4);
+        $paused = $this->batch($view->id, $key, 0, [], 'pause');
+        $this->assertSame(0, $paused['percent']);
+        $this->elapse($view->id, 60);
+        $this->batch($view->id, $key, 0, [], 'play');
+        $this->elapse($view->id, 0.6);
+        $resumed = $this->batch($view->id, $key, 1, array_fill(1, 72, 1), 'pause');
+        $this->assertCount(1, json_decode($resumed['map'], true));
+    }
+
+    /**
+     * A video whose buckets exceed the heartbeat window keeps the earned remainder.
+     */
+    public function test_long_buckets_keep_earned_credit(): void {
+        $view = $this->viewing();
+        set_config('speed', '1', 'supervideo');
+        set_config('progressinterval', 10, 'supervideo');
+        $key = supervideo_view::progress_key($view->id);
+        $duration = 18500;
+        $this->analytics_batch($view->id, $key, 0, [], 'play', null, $duration);
+        for ($position = 10; $position <= 370; $position += 10) {
+            $this->elapse($view->id, 10);
+            $map = $position >= 185 ? array_fill(1, intdiv($position, 185), 1) : [];
+            $result = $this->analytics_batch($view->id, $key, $position, $map, 'progress', null, $duration);
+        }
+        $this->assertCount(2, json_decode($result['map'], true));
+    }
+
+    /**
+     * Reopen a recording at the start of an unfinished bucket.
+     */
+    public function test_resume_inside_unfinished_segment(): void {
+        $this->assertSame(48, progress_map::resume(52, 600, array_fill(1, 8, 1)));
+        $this->assertSame(52, progress_map::resume(52, 600, array_fill(1, 9, 1)));
+        $this->assertSame(40, progress_map::resume(40, 72, array_fill(1, 40, 1)));
     }
 
     /**

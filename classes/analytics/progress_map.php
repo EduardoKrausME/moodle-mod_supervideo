@@ -154,10 +154,17 @@ final class progress_map {
         if ($duration < 1) {
             return 0;
         }
-        if ($currenttime < $duration - 1) {
-            return max(0, $currenttime);
-        }
         $length = self::length($duration);
+        if ($currenttime < $duration - 1) {
+            $currenttime = max(0, $currenttime);
+            // Only complete segments are persisted. Resume at the start of an
+            // unfinished bucket, otherwise the unrecorded prefix can never be recovered.
+            $segment = min($length, (int)floor($currenttime * (float)$length / $duration) + 1);
+            if (empty($map[$segment])) {
+                return (int)floor(($segment - 1) * $duration / $length);
+            }
+            return $currenttime;
+        }
         for ($segment = 1; $segment <= $length; $segment++) {
             if (empty($map[$segment])) {
                 return (int)floor(($segment - 1) * $duration / $length);

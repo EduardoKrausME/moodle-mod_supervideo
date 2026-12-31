@@ -226,6 +226,8 @@ test("Vimeo ignores paused updates and the seek destination preceding seeking", 
     const map = JSON.parse(s.writes.at(-1).map);
     assert.equal(map[3], 1);
     assert.equal(map[44], undefined);
+    assert.equal(map[45], undefined);
+    assert.equal(map[46], 1);
     assert.equal(map[49], 1);
     assert.equal(s.writes.at(-1).event, "pause");
     const count = s.writes.length;
@@ -259,6 +261,7 @@ test("Panda waits for readiness, honours seeking, and reports the supplied speed
     assert.equal(result.rate, 2);
     assert.equal(JSON.parse(result.map)[12], 1);
     assert.equal(JSON.parse(result.map)[49], undefined);
+    assert.equal(JSON.parse(result.map)[51], 1);
     assert.equal(JSON.parse(result.map)[54], 1);
     binding.stop();
 });

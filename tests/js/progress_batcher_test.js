@@ -280,3 +280,70 @@ test("acknowledged duration from another tab rebases pending segments conservati
     assert.equal(s.writes.at(-1).duration, 71);
     assert.deepEqual(JSON.parse(s.writes.at(-1).map), {});
 });
+
+test("partial segments survive pauses and buffering without losing the final second", async() => {
+    const s = setup(10);
+    s.tracker.observe(0, 72, "play");
+    await s.settle();
+    for (let second = 0; second < 72; second++) {
+        await s.advance(400);
+        s.tracker.observe(second + 0.4, 72, "pause");
+        await s.settle();
+        await s.advance(1000);
+        s.tracker.observe(second + 0.4, 72, "play");
+        await s.settle();
+        await s.advance(600);
+        s.tracker.observe(second + 1, 72, second === 71 ? "ended" : "progress");
+    }
+    await s.settle();
+    assert.equal(s.writes.at(-1).percent, 100);
+    assert.equal(Object.keys(s.map).length, 72);
+});
+
+test("a fractional seek leaves a gap until that fraction is actually played", async() => {
+    const s = setup();
+    s.tracker.observe(0, 5, "play");
+    await s.settle();
+    await s.advance(400);
+    s.tracker.observe(0.4, 5, "pause");
+    s.tracker.discontinuity(0.7);
+    s.tracker.observe(0.7, 5, "play");
+    await s.settle();
+    await s.advance(1300);
+    s.tracker.observe(2, 5, "pause");
+    await s.settle();
+    assert.equal(s.map[1], undefined);
+    assert.equal(s.map[2], 1);
+    s.tracker.observe(0.4, 5, "play");
+    await s.settle();
+    await s.advance(300);
+    s.tracker.observe(0.7, 5, "pause");
+    await s.settle();
+    assert.equal(s.map[1], 1);
+});
+
+test("an explicit discontinuity cannot bridge a long unobserved gap", async() => {
+    const s = setup();
+    s.tracker.observe(0, 72, "play");
+    await s.settle();
+    s.tracker.discontinuity(30);
+    await s.advance(8000);
+    s.tracker.observe(40, 72, "pause");
+    await s.settle();
+    assert.equal(Object.keys(s.map).length, 0);
+});
+
+for (const interval of [5, 10, 15, 20, 30, 60]) {
+    test("a continuous 72-second viewing uses bounded requests at interval " + interval, async() => {
+        const s = setup(interval);
+        s.tracker.observe(0, 72, "play");
+        await s.settle();
+        for (let time = 0.25; time <= 72; time += 0.25) {
+            await s.advance(250);
+            s.tracker.observe(time, 72, time === 72 ? "ended" : "progress");
+        }
+        await s.settle();
+        assert.equal(s.writes.at(-1).percent, 100);
+        assert.ok(s.writes.length <= Math.ceil(72 / interval) + 2);
+    });
+}
