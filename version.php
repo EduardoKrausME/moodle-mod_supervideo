@@ -24,8 +24,8 @@
 
 defined('MOODLE_INTERNAL') || die;
 
-$plugin->version = 2026122002;
-$plugin->release = '3.4.4';
+$plugin->version = 2026123100;
+$plugin->release = '3.4.5';
 $plugin->requires = 2021041900;
 $plugin->component = "mod_supervideo";
 $plugin->maturity = MATURITY_STABLE;
