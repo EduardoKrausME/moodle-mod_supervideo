@@ -30,6 +30,14 @@ use context_user;
 use InvalidArgumentException;
 use mod_supervideo\service\caption;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\caption\validator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\caption\manager::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\caption\repository::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\service\caption::class)]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\caption\manager::class, "inspect")]
+#[\PHPUnit\Framework\Attributes\CoversClass(\backup_supervideo_activity_structure_step::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\restore_supervideo_activity_structure_step::class)]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\service\caption::class, "get")]
 /**
  * Regression coverage for activity-owned captions.
  *
@@ -42,14 +50,6 @@ use mod_supervideo\service\caption;
  * @covers \restore_supervideo_activity_structure_step
  * @covers \mod_supervideo\service\caption::get
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\caption\validator::class)]
-#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\caption\manager::class)]
-#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\caption\repository::class)]
-#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo\service\caption::class)]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\caption\manager::class, "inspect")]
-#[\PHPUnit\Framework\Attributes\CoversClass(\backup_supervideo_activity_structure_step::class)]
-#[\PHPUnit\Framework\Attributes\CoversClass(\restore_supervideo_activity_structure_step::class)]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\service\caption::class, "get")]
 final class caption_test extends advanced_testcase {
     /** @var string Test VTT with overlapping cues and safe WebVTT markup. */
     private const VTT = "WEBVTT\n\none\n00:00:01.000 --> 00:00:04.000 align:start\n<b>Olá</b>\nsecond line\n\n" .

@@ -85,8 +85,8 @@ if ($view->freemode) {
         "page_title" => $view->supervideo->name,
         "showback" => !$embed,
         "showsettings" => $view->caneditsettings,
-        "url_back" => "{$CFG->wwwroot}/course/view.php?id={$cm->course}",
-        "url_settings" => "{$CFG->wwwroot}/course/modedit.php?update={$cm->id}",
+        "url_back" => (new moodle_url("/course/view.php", ["id" => $cm->course]))->out(),
+        "url_settings" => (new moodle_url("/course/modedit.php", ["update" => $cm->id]))->out(),
     ];
     echo $OUTPUT->render_from_template("mod_supervideo/view-freemode", $mustachedata);
 

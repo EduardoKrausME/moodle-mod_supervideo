@@ -21,6 +21,11 @@ use context_module;
 use mod_supervideo\local\orphaned_views;
 use mod_supervideo\privacy\provider;
 
+#[\PHPUnit\Framework\Attributes\CoversFunction("supervideo_reset_userdata")]
+#[\PHPUnit\Framework\Attributes\CoversFunction("supervideo_delete_instance")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\local\orphaned_views::class, "count")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\local\orphaned_views::class, "get_batch")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\privacy\provider::class, "delete_data_for_all_users_in_context")]
 /**
  * Viewing-history reset, deletion and orphan detection tests.
  *
@@ -34,11 +39,6 @@ use mod_supervideo\privacy\provider;
  * @covers \mod_supervideo\local\orphaned_views::get_batch
  * @covers \mod_supervideo\privacy\provider::delete_data_for_all_users_in_context
  */
-#[\PHPUnit\Framework\Attributes\CoversFunction("supervideo_reset_userdata")]
-#[\PHPUnit\Framework\Attributes\CoversFunction("supervideo_delete_instance")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\local\orphaned_views::class, "count")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\local\orphaned_views::class, "get_batch")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\privacy\provider::class, "delete_data_for_all_users_in_context")]
 final class view_lifecycle_test extends advanced_testcase {
     /**
      * Create a Super Video module with no gradebook side effects.

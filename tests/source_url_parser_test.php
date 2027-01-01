@@ -27,6 +27,15 @@ namespace mod_supervideo;
 use advanced_testcase;
 use mod_supervideo\util\source_url_parser;
 
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "youtube_id")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "drive_id")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "vimeo")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_valid")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_http_url")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_hls")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "iframe_url")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "resume_url")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "iframe_urls")]
 /**
  * Tests for the central video source URL parser.
  *
@@ -40,15 +49,6 @@ use mod_supervideo\util\source_url_parser;
  * @covers \mod_supervideo\util\source_url_parser::iframe_urls
  * @covers \mod_supervideo\util\source_url_parser::resume_url
  */
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "youtube_id")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "drive_id")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "vimeo")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_valid")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_http_url")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "is_hls")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "iframe_url")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "resume_url")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\source_url_parser::class, "iframe_urls")]
 final class source_url_parser_test extends advanced_testcase {
     /**
      * YouTube URLs are normalized and foreign hosts are rejected.

@@ -57,7 +57,7 @@ class pandavideo_provider extends base_provider {
             return new player_result($OUTPUT->render_from_template("mod_supervideo/embed_pandavideo", [
                 "elementid" => $this->data->elementid,
                 "id" => $panda->id,
-                "video_player" => $playerurl,
+                "video_player" => self::escape_iframe_url($playerurl),
             ]));
         } catch (Exception $exception) {
             return $this->error($exception->getMessage());

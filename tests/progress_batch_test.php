@@ -22,6 +22,8 @@ use mod_supervideo\analytics\supervideo_view;
 use mod_supervideo\analytics\progress_map;
 use mod_supervideo\service\progress;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(supervideo_view::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(progress::class)]
 /**
  * Validate the authoritative progress batch service.
  *
@@ -31,9 +33,21 @@ use mod_supervideo\service\progress;
  * @covers \mod_supervideo\analytics\supervideo_view
  * @covers \mod_supervideo\service\progress
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(supervideo_view::class)]
-#[\PHPUnit\Framework\Attributes\CoversClass(progress::class)]
 final class progress_batch_test extends advanced_testcase {
+    /**
+     * The progress service loads the supported external API without legacy debugging notices.
+     */
+    public function test_progress_service_schema(): void {
+        $parameters = progress::save_parameters();
+        $returns = progress::save_returns();
+        $this->assertInstanceOf(\core_external\external_function_parameters::class, $parameters);
+        $this->assertInstanceOf(\core_external\external_single_structure::class, $returns);
+        $this->assertSame([
+            "view_id", "currenttime", "duration", "percent", "map", "key", "batchid", "event", "rate",
+        ], array_keys($parameters->keys));
+        $this->assertSame(["success", "exec", "map", "percent", "duration"], array_keys($returns->keys));
+    }
+
     /** @var array Per-player sequence counters. */
     private $sequences = [];
 

@@ -36,6 +36,7 @@ global $CFG;
 require_once($CFG->dirroot . "/course/modlib.php");
 require_once($CFG->dirroot . "/mod/supervideo/mod_form.php");
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo_mod_form::class)]
 /**
  * Exercises the actual Moodle form, including core draft file validation.
  *
@@ -43,7 +44,6 @@ require_once($CFG->dirroot . "/mod/supervideo/mod_form.php");
  *
  * @covers \mod_supervideo_mod_form
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(\mod_supervideo_mod_form::class)]
 final class mod_form_test extends advanced_testcase {
     /**
      * Prepare a course and page for the real activity settings form.

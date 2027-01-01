@@ -19,18 +19,25 @@ namespace mod_supervideo\service;
 use coding_exception;
 use context_module;
 use dml_exception;
-use external_api;
-use external_function_parameters;
-use external_single_structure;
-use external_value;
+use core_external\external_api;
+use core_external\external_function_parameters;
+use core_external\external_single_structure;
+use core_external\external_value;
 use invalid_parameter_exception;
 use mod_supervideo\analytics\supervideo_view;
 use moodle_exception;
 
 defined('MOODLE_INTERNAL') || die;
 
-global $CFG;
-require_once("{$CFG->libdir}/externallib.php");
+// Moodle 4.2+ autoloads these classes. Older supported versions provide the global API.
+if (!class_exists(external_api::class)) {
+    global $CFG;
+    require_once($CFG->libdir . "/externallib.php");
+    class_alias(\external_api::class, external_api::class);
+    class_alias(\external_function_parameters::class, external_function_parameters::class);
+    class_alias(\external_single_structure::class, external_single_structure::class);
+    class_alias(\external_value::class, external_value::class);
+}
 
 /**
  * Service progress for mod_supervideo.

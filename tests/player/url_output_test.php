@@ -28,20 +28,22 @@ use advanced_testcase;
 use DOMDocument;
 use DOMElement;
 
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\base_provider::class, "escape_iframe_url")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\embed_provider::class, "render")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\pandavideo_provider::class, "render")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\drive_provider::class, "render")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\vimeo_provider::class, "render")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\html5_provider::class, "render")]
 /**
  * Test the actual Moodle Mustache output, not an approximation of its escape function.
  *
+ * @covers \mod_supervideo\player\base_provider::escape_iframe_url
  * @covers \mod_supervideo\player\embed_provider::render
  * @covers \mod_supervideo\player\pandavideo_provider::render
  * @covers \mod_supervideo\player\drive_provider::render
  * @covers \mod_supervideo\player\vimeo_provider::render
  * @covers \mod_supervideo\player\html5_provider::render
  */
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\embed_provider::class, "render")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\pandavideo_provider::class, "render")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\drive_provider::class, "render")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\vimeo_provider::class, "render")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\player\html5_provider::class, "render")]
 final class url_output_test extends advanced_testcase {
     /**
      * Read the rendered iframe element as the browser parses it.
@@ -72,7 +74,7 @@ final class url_output_test extends advanced_testcase {
             foreach ([$url, $invalid] as $value) {
                 $html = $OUTPUT->render_from_template("mod_supervideo/" . $template, [
                     "elementid" => "supervideo-test",
-                    $key => $value,
+                    $key => base_provider::escape_iframe_url($value),
                 ]);
                 $iframe = $this->iframe($html);
                 $this->assertSame($value, $iframe->getAttribute("src"));
@@ -112,6 +114,14 @@ final class url_output_test extends advanced_testcase {
         $drive = new drive_provider($context);
         $url = $this->iframe($drive->render()->html)->getAttribute("src");
         $this->assertSame("https://drive.google.com/file/d/abc_123-X/preview?controls=1&autoplay=0", $url);
+
+        $activity->videourl = "https://cdn.example.com/player?signature=a%2Fb%3D&literal=&amp;&name=O'Reilly";
+        $activity->origem = "embed";
+        $embed = new embed_provider($context);
+        $this->assertSame($activity->videourl, $this->iframe($embed->render()->html)->getAttribute("src"));
+
+        $activity->videourl = "https://example.com/player\" data-test=\"unexpected";
+        $this->assertStringNotContainsString("<iframe", $embed->render()->html);
     }
 
     /**

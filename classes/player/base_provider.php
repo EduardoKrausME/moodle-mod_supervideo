@@ -80,6 +80,16 @@ abstract class base_provider implements provider_interface {
     }
 
     /**
+     * Escape an iframe URL for an unescaped Mustache HTML attribute.
+     *
+     * @param string $url Raw player URL.
+     * @return string
+     */
+    public static function escape_iframe_url(string $url): string {
+        return htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, "UTF-8");
+    }
+
+    /**
      * Render a provider error.
      *
      * @param string $message Error message.

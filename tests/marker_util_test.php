@@ -28,14 +28,14 @@ use advanced_testcase;
 use InvalidArgumentException;
 use mod_supervideo\util\marker_util;
 
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\marker_util::class, "parse")]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\marker_util::class, "configuration")]
 /**
  * Tests for marker parsing.
  *
  * @covers \mod_supervideo\util\marker_util::parse
  * @covers \mod_supervideo\util\marker_util::configuration
  */
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\marker_util::class, "parse")]
-#[\PHPUnit\Framework\Attributes\CoversMethod(\mod_supervideo\util\marker_util::class, "configuration")]
 final class marker_util_test extends advanced_testcase {
 
     /**

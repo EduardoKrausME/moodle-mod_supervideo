@@ -58,7 +58,7 @@ class embed_provider extends base_provider {
         }
         return new player_result($OUTPUT->render_from_template("mod_supervideo/embed_iframe", [
             "elementid" => $this->data->elementid,
-            "videourl" => $url,
+            "videourl" => self::escape_iframe_url($url),
         ]));
     }
 }
